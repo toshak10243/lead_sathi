@@ -1,0 +1,132 @@
+import React, { useEffect, useState, useCallback } from 'react';
+import { api } from './api/index.js';
+import { Icon, Logo, initials, timeAgo } from './components/ui.jsx';
+import Home from './pages/Home.jsx';
+import Inbox from './pages/Inbox.jsx';
+import Leads from './pages/Leads.jsx';
+import Channels from './pages/Channels.jsx';
+import Knowledge from './pages/Knowledge.jsx';
+import Settings from './pages/Settings.jsx';
+import Login from './pages/Login.jsx';
+
+const NAV = [
+  { id: 'home', label: 'Home', icon: 'home', title: 'Today' },
+  { id: 'inbox', label: 'Inbox', icon: 'inbox', title: 'Inbox', sub: 'Every chat from every channel, in one place' },
+  { id: 'leads', label: 'Leads', icon: 'users', title: 'Leads', sub: 'Every inquiry, sorted by the AI' },
+  { id: 'channels', label: 'Channels', icon: 'plug', title: 'Channels', sub: 'WhatsApp, Instagram, Facebook, Lead forms, Website' },
+  { id: 'knowledge', label: 'AI Knowledge', icon: 'brain', title: 'AI Knowledge', sub: 'The AI answers only from this' },
+  { id: 'settings', label: 'Settings', icon: 'gear', title: 'Settings', sub: 'Business, AI agent, alerts, team and integrations' },
+];
+const routeFromHash = () => {
+  const h = location.hash.replace('#', '');
+  return NAV.some(n => n.id === h) ? h : 'home';
+};
+
+export default function App() {
+  const [authed, setAuthed] = useState(api.isLoggedIn());
+  const [route, setRoute] = useState(routeFromHash());
+  const [me, setMe] = useState(null);
+  const [openConv, setOpenConv] = useState(null);
+  const [notifs, setNotifs] = useState([]);
+  const [bell, setBell] = useState(false);
+  const [toast, setToast] = useState('');
+  const [aiStatus, setAiStatus] = useState(api.aiStatus?.() || 'live');
+  const [unread, setUnread] = useState(0);
+
+  const go = useCallback((id, convId) => {
+    if (convId) setOpenConv(convId);
+    setRoute(id);
+    try { history.replaceState(null, '', '#' + id); } catch { /* sandboxed */ }
+  }, []);
+  const say = useCallback(t => { setToast(t); setTimeout(() => setToast(''), 2600); }, []);
+
+  useEffect(() => { const f = () => setRoute(routeFromHash()); window.addEventListener('hashchange', f); return () => window.removeEventListener('hashchange', f); }, []);
+  useEffect(() => {
+    if (!authed) return;
+    api.me().then(setMe).catch(e => say(e.message));
+    api.notifications().then(setNotifs);
+    const refreshUnread = () => api.conversations('all').then(cs => setUnread(cs.filter(c => c.unread).length));
+    refreshUnread();
+    const offs = [
+      api.on('notification', n => { setNotifs(x => [n, ...x]); if (n.kind !== 'new_lead') say(n.body); }),
+      api.on('conversation', refreshUnread),
+      api.on('ai-status', setAiStatus),
+    ];
+    return () => offs.forEach(f => f());
+  }, [authed, say]);
+
+  if (!authed) return <Login onDone={() => setAuthed(true)} />;
+
+  const nav = NAV.find(n => n.id === route);
+  const unreadNotifs = notifs.filter(n => !n.read).length;
+  const toggleTheme = () => {
+    const root = document.documentElement;
+    const dark = root.dataset.theme ? root.dataset.theme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
+    root.dataset.theme = dark ? 'light' : 'dark';
+  };
+
+  return (
+    <div className="shell">
+      <nav className="rail" aria-label="Main">
+        <div className="brand"><Logo /><div><b>LeadSathi</b><small>by DigiInk</small></div></div>
+        {NAV.map(n => (
+          <button key={n.id} className="navbtn" aria-current={route === n.id ? 'page' : undefined} onClick={() => go(n.id)}>
+            <Icon name={n.icon} /><span>{n.label}</span>
+            {n.id === 'inbox' && unread > 0 && <span className="count">{unread}</span>}
+          </button>
+        ))}
+        <div className="railfoot">
+          <div className="agentcard">
+            <b><span className={'pulse' + (aiStatus === 'offline' ? ' off' : '')} />{api.mode === 'demo' ? 'Demo agent' : !me?.ai?.configured ? 'AI needs setup' : aiStatus === 'offline' ? 'AI needs attention' : 'AI configured'}</b>
+            {api.mode === 'demo' ? 'Sample conversations' : aiStatus === 'offline' ? 'Check alerts and take over paused chats' : 'Check connections and owner alerts'}
+          </div>
+          {me && <div className="bizchip"><div className="av">{initials(me.business.name)}</div><div><b>{me.business.name}</b><span>{me.business.city} · {me.business.plan}</span></div></div>}
+        </div>
+      </nav>
+
+      <main className="work">
+        <header className="topbar">
+          <div><h1>{nav.title}</h1>{nav.sub && <div className="sub">{nav.sub}</div>}</div>
+          <div className="spacer" />
+          {api.mode === 'demo' && <span className="demobadge">DEMO · sample data</span>}
+          <button className="iconbtn" onClick={toggleTheme} aria-label="Switch theme"><Icon name="moon" /></button>
+          <div style={{ position: 'relative' }}>
+            <button className="iconbtn" aria-label="Alerts" onClick={() => { setBell(b => !b); if (!bell) api.readNotifications().then(() => setNotifs(x => x.map(n => ({ ...n, read: true })))); }}>
+              <Icon name="bell" />{unreadNotifs > 0 && <span className="dot" />}
+            </button>
+            {bell && <Bell notifs={notifs} onPick={n => { setBell(false); if (n.conversation_id) go('inbox', n.conversation_id); }} />}
+          </div>
+          {api.mode === 'real' && <button className="iconbtn" aria-label="Logout" onClick={() => { api.logout(); setAuthed(false); }}><Icon name="logout" /></button>}
+        </header>
+        <div className="content">
+          {route === 'home' && <Home me={me} go={go} />}
+          {route === 'inbox' && <Inbox me={me} openId={openConv} setOpenId={setOpenConv} say={say} />}
+          {route === 'leads' && <Leads me={me} go={go} say={say} />}
+          {route === 'channels' && <Channels me={me} say={say} />}
+          {route === 'knowledge' && <Knowledge say={say} me={me} />}
+          {route === 'settings' && <Settings me={me} setMe={setMe} say={say} />}
+        </div>
+      </main>
+      {toast && <div className="toast" role="status">{toast}</div>}
+    </div>
+  );
+}
+
+function Bell({ notifs, onPick }) {
+  const icon = { hot_lead: 'spark', owner_needed: 'alert', new_lead: 'megaphone' };
+  return (
+    <div className="card" style={{ position: 'absolute', right: 0, top: 46, width: 'min(360px, calc(100vw - 32px))', zIndex: 30, maxHeight: 420, overflow: 'auto', boxShadow: 'var(--shadow-lg)' }}>
+      <div className="card-h"><h3>Owner alerts</h3></div>
+      <div style={{ padding: '8px 0' }}>
+        {notifs.length === 0 && <p className="muted" style={{ padding: '8px 18px' }}>No alerts yet</p>}
+        {notifs.slice(0, 12).map(n => (
+          <button key={n.id} className="hotrow" style={{ gridTemplateColumns: 'auto 1fr auto' }} onClick={() => onPick(n)}>
+            <span className="chlogo" style={{ width: 32, height: 32, borderRadius: 9, background: n.kind === 'hot_lead' ? 'var(--hot)' : n.kind === 'owner_needed' ? 'var(--warm)' : 'var(--new)' }}><Icon name={icon[n.kind] || 'bell'} style={{ width: 16, height: 16 }} /></span>
+            <span style={{ fontSize: 14, minWidth: 0 }}>{n.body}</span>
+            <span className="time">{timeAgo(n.created_at)}</span>
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}

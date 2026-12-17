@@ -1,0 +1,214 @@
+import { pool, one, many, q, withTransaction } from '../db.js';
+import { generateReply } from './ai.js';
+import * as meta from './meta.js';
+import { publish } from './events.js';
+import { notifyOwner } from './notify.js';
+import { settingsOf } from '../settings.js';
+import { fieldsFor } from '../fields.js';
+import { aiQueue } from './queue.js';
+
+import { enqueueCrmSync } from './crm.js';
+import { customerName, customerPhone } from './identity.js';
+
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+export async function findChannel(where, value) {
+  return one(`SELECT * FROM channels WHERE ${where} = $1 AND status = 'connected' LIMIT 1`, [value]);
+}
+
+async function upsertConversation({ businessId, channelType, externalId, name, phone, adSource }) {
+  return await withTransaction(async (client) => {
+    const contactRes = await client.query(
+      `INSERT INTO contacts (business_id, channel_type, external_id, name, phone)
+       VALUES ($1,$2,$3,$4,$5)
+       ON CONFLICT (business_id, channel_type, external_id)
+       DO UPDATE SET name = COALESCE(contacts.name, EXCLUDED.name), phone = COALESCE(contacts.phone, EXCLUDED.phone)
+       RETURNING *`,
+      [businessId, channelType, externalId, name || null, phone || null]);
+    const contact = contactRes.rows[0];
+
+    const convRes = await client.query(
+      `INSERT INTO conversations (business_id, contact_id, channel_type, ad_source)
+       VALUES ($1,$2,$3,$4)
+       ON CONFLICT (contact_id) DO UPDATE SET ad_source = COALESCE(conversations.ad_source, EXCLUDED.ad_source)
+       RETURNING *`,
+      [businessId, contact.id, channelType, adSource || null]);
+    const conv = convRes.rows[0];
+
+    return { contact, conv };
+  });
+}
+
+export async function saveMessage(conversationId, sender, body, externalId = null, delivery = {}, db = { query: q }) {
+  const { rows: [msg] } = await db.query(
+    `INSERT INTO messages (conversation_id, sender, body, external_id, status, provider_id, error) VALUES ($1,$2,$3,$4,$5,$6,$7)
+     ON CONFLICT DO NOTHING RETURNING *`,
+    [conversationId, sender, body, externalId, delivery.status || 'sent', delivery.providerId || null, delivery.error || null]);
+  if (!msg) return null; // duplicate webhook delivery
+  await db.query(
+    `UPDATE conversations SET last_message_at = now(),
+       unread = CASE WHEN $2 = 'customer' THEN true ELSE unread END,
+       last_customer_at = CASE WHEN $2 = 'customer' THEN now() ELSE last_customer_at END,
+       followups = CASE WHEN $2 = 'customer' THEN 0 ELSE followups END
+     WHERE id = $1`, [conversationId, sender]);
+  return msg;
+}
+
+async function pauseAI(conv, reason) {
+  await q(`UPDATE conversations SET ai_enabled = false, automation_version = automation_version + 1, owner_alert = $2 WHERE id = $1`, [conv.id, reason]);
+  const m = await saveMessage(conv.id, 'system', `AI paused: ${reason}`);
+  publish(conv.business_id, 'message', { conversationId: conv.id, message: m });
+  await notifyOwner(conv.business_id, conv.id, 'owner_needed', reason);
+}
+
+/** Called by every webhook (WhatsApp, Instagram, Messenger, website widget). */
+export async function handleInbound({ channel, externalId, name, phone, text, externalMsgId, adSource, awaitReply = false }) {
+  if (!channel) throw new Error('Channel not found');
+  const { contact, conv } = await upsertConversation({
+    businessId: channel.business_id, channelType: channel.type, externalId, name, phone, adSource,
+  });
+  const msg = await saveMessage(conv.id, 'customer', text, externalMsgId);
+  const duplicate = !msg;
+  if (msg) publish(channel.business_id, 'message', { conversationId: conv.id, message: msg });
+
+  const { n } = await one(`SELECT count(*)::int AS n FROM messages WHERE conversation_id = $1`, [conv.id]);
+  if (n === 1 && !duplicate) {
+    await notifyOwner(channel.business_id, conv.id, 'new_lead', `New inquiry (${channel.type}): ${name || contact.phone || 'Customer'}: "${text.slice(0, 80)}"`);
+  }
+  if (!conv.ai_enabled) return { conv, reply: null };
+
+  // Hand-over rules from Settings → AI agent
+  const business = await one(`SELECT * FROM businesses WHERE id = $1`, [conv.business_id]);
+  const s = settingsOf(business);
+  const lower = text.toLowerCase();
+  const hit = s.ai.handoff_keywords.find(k => k && lower.includes(k.toLowerCase()));
+  if (hit && s.ai.pause_on_handoff) { await pauseAI(conv, `Customer wrote "${hit}". Please reply yourself.`); return { conv, reply: null }; }
+  if (conv.ai_replies >= s.ai.max_ai_replies) { await pauseAI(conv, `AI has replied ${conv.ai_replies} times. A human should take over.`); return { conv, reply: null }; }
+
+  if (s.ai.reply_delay_sec > 0) await sleep(Math.min(30, s.ai.reply_delay_sec) * 1000);
+
+  // For website widget: synchronous resolution; for Meta (WhatsApp/Instagram): queued
+  if (awaitReply || channel.type === 'website' || channel.status === 'test') {
+    return { conv, duplicate, reply: await processAiReply(conv.id, channel) };
+  } else {
+    aiQueue.add({ conversationId: conv.id, channel });
+    return { conv, reply: null };
+  }
+}
+
+/** Generate + send the AI reply for a conversation. Also used for follow-ups and queue worker. */
+export async function aiRespond(conversationId, channel) {
+  return await processAiReply(conversationId, channel, true);
+}
+
+// Serialize each conversation across workers/instances, including follow-ups.
+aiQueue.process(({ data }) => processAiReply(data.conversationId, data.channel));
+const waiting = [];
+let activeGenerations = 0;
+async function processAiReply(conversationId, channel, followup = false) {
+  // Reserve pool capacity for requests/transactions while advisory locks are held.
+  if (activeGenerations >= 4) await new Promise(resolve => waiting.push(resolve));
+  else activeGenerations++;
+  let lock;
+  try {
+    lock = await pool.connect();
+    await lock.query('SELECT pg_advisory_lock(hashtextextended($1,0))', [conversationId]);
+    return await generateAndSend(conversationId, channel, followup);
+  } finally {
+    if (lock) {
+      await lock.query('SELECT pg_advisory_unlock(hashtextextended($1,0))', [conversationId]).catch(() => {});
+      lock.release();
+    }
+    if (waiting.length) waiting.shift()();
+    else activeGenerations--;
+  }
+}
+
+async function generateAndSend(conversationId, channel, followup) {
+  const conv = await one(`SELECT c.*, ct.external_id, ct.name AS contact_name, ct.phone AS contact_phone
+                          FROM conversations c JOIN contacts ct ON ct.id = c.contact_id WHERE c.id = $1`, [conversationId]);
+  if (!conv || !conv.ai_enabled || ['booked','lost','opted_out'].includes(conv.crm_state?.stage)) return null;
+  const business = await one(`SELECT * FROM businesses WHERE id = $1`, [conv.business_id]);
+  const settings = settingsOf(business);
+  if (conv.ai_replies >= settings.ai.max_ai_replies) { await pauseAI(conv, 'Maximum AI replies reached. Please take over.'); return null; }
+  if (followup && (!settings.followups.enabled || conv.followups >= settings.followups.max || Date.now() - new Date(conv.last_message_at) < settings.followups.after_hours * 3600e3)) return null;
+  const kb = await one(`SELECT content FROM knowledge_base WHERE business_id = $1`, [conv.business_id]);
+  const catalog=await many("SELECT content,updated_at FROM crm_catalog WHERE business_id=$1 AND content->>'active'='true' ORDER BY updated_at DESC LIMIT 50",[conv.business_id]);
+  const catalogKnowledge=catalog.length ? '\nCRM CATALOG SNAPSHOT (not a live availability guarantee):\n'+catalog.map(r=>JSON.stringify({...r.content,last_synced:r.updated_at})).join('\n').slice(0,20000) : '';
+  const history = await many(`SELECT * FROM (SELECT id, sender, body, created_at FROM messages WHERE conversation_id = $1 AND sender <> 'system' ORDER BY created_at DESC,id DESC LIMIT 20) recent ORDER BY created_at,id`, [conversationId]);
+
+  if (!history.length || (!followup && history.at(-1).sender !== 'customer')) return null;
+  publish(conv.business_id, 'typing', { conversationId, on: true });
+  let out;
+  try {
+    out = await generateReply({
+      business, knowledge: (kb?.content||'')+catalogKnowledge,
+      lead: { name: conv.contact_name, phone: conv.contact_phone, ...conv.lead_fields }, history,
+    });
+  } catch (e) {
+    console.error('[ai]', e.message);
+    publish(conv.business_id, 'typing', { conversationId, on: false });
+    await notifyOwner(conv.business_id, conv.id, 'owner_needed', `AI could not reply (${e.message}). Please reply yourself.`);
+    return null;
+  }
+
+  publish(conv.business_id,'ai-status',out.degraded ? 'offline' : 'configured');
+  const reply = String(out.reply || '').trim();
+  const lead = { ...conv.lead_fields };
+  for (const [k] of [...fieldsFor(business),['email'],['project']]) {
+    const value = out.lead?.[k];
+    if (!value) continue;
+    if (k==='email' && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) continue;
+    if (k === 'visit' && (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}.*(?:Z|[+-]\d{2}:\d{2})$/.test(value) || isNaN(new Date(value)))) continue;
+    lead[k] = String(value).slice(0,2000);
+  }
+  const name = customerName(conv.contact_name, out.lead?.name);
+  const phone = customerPhone(out.lead?.phone) || conv.contact_phone;
+  const tag = ['hot', 'warm', 'cold'].includes(out.tag) ? out.tag : conv.tag;
+  let saved, accepted = false;
+  try {
+    await withTransaction(async db => {
+      const { rows: [fresh] } = await db.query('SELECT * FROM conversations WHERE id=$1 FOR UPDATE',[conv.id]);
+      if (!fresh.ai_enabled || fresh.automation_version !== conv.automation_version) return;
+      const { rows: [latest] } = await db.query("SELECT id FROM messages WHERE conversation_id=$1 AND sender<>'system' ORDER BY created_at DESC,id DESC LIMIT 1",[conv.id]);
+      if (latest?.id !== history.at(-1).id) return;
+      await db.query('UPDATE contacts SET name=$2,phone=$3 WHERE id=$1',[conv.contact_id,name,phone]);
+      await db.query(`UPDATE conversations SET lead_fields=$2,tag=$3,summary=COALESCE(NULLIF($4,''),summary),
+        owner_alert=COALESCE(NULLIF($5,''),owner_alert) WHERE id=$1`,[conv.id,lead,tag,out.summary || '',out.owner_alert || '']);
+      await enqueueCrmSync(conv.business_id, conv.id, 'lead_updated', db);
+      accepted = true;
+      if (reply && conv.channel_type !== 'leadform') {
+        let delivery;
+        try { delivery = await deliver(channel, conv, reply); }
+        catch { delivery = { status: 'failed', error: 'Message delivery failed. Check channel connection and messaging window.' }; }
+        saved = await saveMessage(conv.id, 'ai', reply, null, delivery, db);
+        if (delivery.status !== 'failed') await db.query(`UPDATE conversations SET ai_replies=ai_replies+1,
+          followups=followups+$2 WHERE id=$1`,[conv.id,followup ? 1 : 0]);
+      }
+    });
+  } finally { publish(conv.business_id, 'typing', { conversationId, on: false }); }
+  if (!accepted) return null;
+  if (saved) publish(conv.business_id, 'message', { conversationId, message: saved });
+  if (saved?.status === 'failed') await notifyOwner(conv.business_id,conv.id,'owner_needed',saved.error);
+  if (out.degraded) await pauseAI(conv, 'AI provider unavailable. Please reply yourself.');
+  else {
+    if (tag === 'hot' && conv.tag !== 'hot') await notifyOwner(conv.business_id, conv.id, 'hot_lead', `Hot lead: ${name || 'Customer'}. ${out.summary || ''}`);
+    if (out.owner_alert) await notifyOwner(conv.business_id, conv.id, 'owner_needed', out.owner_alert);
+  }
+  publish(conv.business_id, 'conversation', { conversationId: conv.id });
+  return saved && saved.status !== 'failed' ? reply : null;
+}
+
+/** Sends text out through the right channel. Website replies are picked up by the widget's poll. */
+export async function deliver(channel, conv, text) {
+  if (/^(sample|test)-/.test(conv.external_id || '')) return { status: 'local' };
+  if (!channel || channel.id) channel = await one(`SELECT * FROM channels WHERE business_id=$1 AND type=$2`, [conv.business_id,conv.channel_type]);
+  if (!channel || channel.status !== 'connected') throw new Error('Channel is disconnected');
+  if (conv.channel_type === 'website') return { status: 'available' };
+  if (conv.channel_type === 'leadform') throw new Error('Lead forms require an approved WhatsApp template; wait for the customer to reply.');
+  if (!channel.access_token) throw new Error('Channel token missing');
+  if (!conv.last_customer_at || Date.now()-new Date(conv.last_customer_at) >= 24*3600e3) throw new Error('Messaging window closed');
+  const to = conv.external_id || (await one('SELECT external_id FROM contacts WHERE id=$1',[conv.contact_id]))?.external_id;
+  const result = conv.channel_type === 'whatsapp' ? await meta.sendWhatsAppText(channel,to,text) : await meta.sendPageMessage(channel,to,text);
+  return { status: 'sent', providerId: result.messages?.[0]?.id || result.message_id || null };
+}
