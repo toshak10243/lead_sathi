@@ -1,7 +1,10 @@
 LeadSathi logo pack
 
 Source mark: leadsathi-mark.svg
-Brand colors: navy #13152E, amber #FFB020, orange #EE5A12.
+Meaning: three inbound lead channels converge at one AI qualification hub;
+the arrow is the next action that moves a promising lead forward.
+Brand colors: tile navy #1B2040, cream #F7F5EF, amber #FFB020,
+orange #FF8A1A. The symbol is designed to remain legible at favicon size.
 
 App and browser icons:
   favicon.ico                  16, 32, and 48 px (in pack root)

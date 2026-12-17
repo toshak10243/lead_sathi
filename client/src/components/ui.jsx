@@ -109,7 +109,7 @@ export function Modal({ title, onClose, children, footer, steps, step }) {
 }
 
 export function Logo({ size = 34 }) {
-  return <img src="/brand/leadsathi-mark.svg" width={size} height={size} alt="" aria-hidden="true" />;
+  return <img src="/brand/leadsathi-mark.svg?v=2" width={size} height={size} alt="" aria-hidden="true" />;
 }
 
 export const timeAgo = t => {

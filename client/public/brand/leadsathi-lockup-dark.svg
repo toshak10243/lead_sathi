@@ -1,11 +1,12 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="300" height="64" viewBox="0 0 300 64" role="img" aria-labelledby="title">
   <title id="title">LeadSathi by DigiInk</title>
-  <defs><linearGradient id="sun" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#FFB020"/><stop offset="1" stop-color="#EE5A12"/></linearGradient></defs>
-  <g transform="translate(6 8) scale(1.2)">
-    <rect width="40" height="40" rx="11" fill="url(#sun)"/>
-    <path d="M20 10.5a9.5 9.5 0 1 1-6.9 16.1L9.5 30l1.2-5A9.5 9.5 0 0 1 20 10.5Z" fill="#13152E"/>
-    <circle cx="20" cy="20" r="3.2" fill="#FFB020"/>
+  <g transform="translate(4 4) scale(.875)">
+    <rect width="64" height="64" rx="16" fill="#1B2040"/>
+    <g fill="none" stroke="#F7F5EF" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><path d="M17 19h5l7 9"/><path d="M17 32h9"/><path d="M17 45h5l7-9"/></g>
+    <g fill="#F7F5EF"><circle cx="13" cy="19" r="3.25"/><circle cx="13" cy="32" r="3.25"/><circle cx="13" cy="45" r="3.25"/></g>
+    <path d="M31 24.5 38.5 32 31 39.5 23.5 32Z" fill="#FFB020"/>
+    <path d="M38.5 31.5 52 18M44 18h8v8" fill="none" stroke="#FF8A1A" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
   </g>
-  <text x="68" y="39" fill="#13152E" font-family="Bricolage Grotesque, Segoe UI, sans-serif" font-size="32" font-weight="800" letter-spacing="-1">LeadSathi</text>
-  <text x="69" y="54" fill="#555C70" font-family="Segoe UI, sans-serif" font-size="10" font-weight="700" letter-spacing="1.6">BY DIGIINK</text>
+  <text x="72" y="39" fill="#13152E" font-family="Bricolage Grotesque, Segoe UI, sans-serif" font-size="32" font-weight="800" letter-spacing="-1">LeadSathi</text>
+  <text x="73" y="54" fill="#555C70" font-family="Segoe UI, sans-serif" font-size="10" font-weight="700" letter-spacing="1.6">BY DIGIINK</text>
 </svg>
