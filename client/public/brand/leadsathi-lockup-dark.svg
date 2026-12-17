@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="300" height="64" viewBox="0 0 300 64" role="img" aria-labelledby="title">
+  <title id="title">LeadSathi by DigiInk</title>
+  <defs><linearGradient id="sun" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#FFB020"/><stop offset="1" stop-color="#EE5A12"/></linearGradient></defs>
+  <g transform="translate(6 8) scale(1.2)">
+    <rect width="40" height="40" rx="11" fill="url(#sun)"/>
+    <path d="M20 10.5a9.5 9.5 0 1 1-6.9 16.1L9.5 30l1.2-5A9.5 9.5 0 0 1 20 10.5Z" fill="#13152E"/>
+    <circle cx="20" cy="20" r="3.2" fill="#FFB020"/>
+  </g>
+  <text x="68" y="39" fill="#13152E" font-family="Bricolage Grotesque, Segoe UI, sans-serif" font-size="32" font-weight="800" letter-spacing="-1">LeadSathi</text>
+  <text x="69" y="54" fill="#555C70" font-family="Segoe UI, sans-serif" font-size="10" font-weight="700" letter-spacing="1.6">BY DIGIINK</text>
+</svg>

@@ -109,15 +109,7 @@ export function Modal({ title, onClose, children, footer, steps, step }) {
 }
 
 export function Logo({ size = 34 }) {
-  // a sun whose lower-left ray becomes a chat-bubble tail
-  return (
-    <svg width={size} height={size} viewBox="0 0 40 40" aria-hidden="true">
-      <defs><linearGradient id="lg-sun" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stopColor="#FFB020" /><stop offset="1" stopColor="#EE5A12" /></linearGradient></defs>
-      <rect width="40" height="40" rx="11" fill="url(#lg-sun)" />
-      <path d="M20 10.5a9.5 9.5 0 11-6.9 16.1L9.5 30l1.2-5A9.5 9.5 0 0120 10.5z" fill="#13152E" />
-      <circle cx="20" cy="20" r="3.2" fill="#FFB020" />
-    </svg>
-  );
+  return <img src="/brand/leadsathi-mark.svg" width={size} height={size} alt="" aria-hidden="true" />;
 }
 
 export const timeAgo = t => {
