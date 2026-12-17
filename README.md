@@ -119,8 +119,38 @@ Customer reply करते ही 24 घंटे की window खुल ज�
 | GET | /api/me, /api/stats | business + dashboard numbers |
 | GET | /api/conversations?tag=hot | list |
 | GET | /api/conversations/:id | chat + messages |
+| PATCH | /api/conversations/:id | `{ai_enabled, tag, assigned_to}` |
+| GET/POST | /api/conversations/:id/calls | call history + log a call attempt |
+| PATCH | /api/calls/:id | record call outcome and duration |
+| GET/POST/PATCH | /api/team | list members, create invite, update member |
+| DELETE | /api/team/:id | deactivate a team member |
+| PUT | /api/team/:id/payment | create or update a monthly salary payment |
+| GET | /api/team/payroll.csv?month=YYYY-MM | export monthly payroll |
+| POST | /auth/invite/lookup, /auth/invite | look up and accept a one-time team invitation |
+| GET | /api/export.csv | leads CSV export |
+| POST | /api/leads/import | import mapped leads; duplicateMode is `skip` or `update` |
 | POST | /api/conversations/:id/messages | owner reply |
 | PATCH | /api/conversations/:id | `{ai_enabled, tag}` |
+| GET | /api/positive-customers, /api/positive-customers/count | detected customer intent signals + new count |
+| PATCH | /api/positive-customers/:id | correct theme, assign a team member, or update status |
+| GET | /api/media | catalog items + storage usage |
+| POST | /api/media/products | create a catalog item |
+| POST | /api/media/products/import | import up to 1,000 products from CSV; match names to update existing items |
+| PATCH/DELETE | /api/media/products/:id | update or remove a catalog item |
+| POST | /api/media/products/:id/media | upload one photo, video, or PDF (bulk UI sends sequentially) |
+| DELETE | /api/media/products/:id/media/:mediaId | remove an uploaded asset |
+
+## 6. AI Knowledge media catalog
+
+AI Knowledge → **Media & Catalog** lets the owner create catalog items, set category/collection/price range/description/tags/stock, and attach photos, MP4 videos, or PDF catalogs in bulk. The owner can import product details from a CSV (sample available in the tab); existing names are updated without removing their media. Out-of-stock items are excluded from automatic media matching, and replies naming an unavailable item are replaced with an out-of-stock response. The owner can cap photos per reply (0–10) and disable AI price sharing. Catalog-only PDF requests are supported.
+
+Uploads use Supabase Storage. Create a **public** bucket (default `knowledge-media`) for product marketing assets, then set `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, and `SUPABASE_STORAGE_BUCKET` in the server `.env`. Never expose the service-role key to the browser. Public bucket objects can be fetched by anyone with their URL; upload only media intended to be public.
+
+`MEDIA_STORAGE_LIMITS` is an optional JSON object mapping business plan names to byte quotas, for example `{"pilot":536870912,"growth":5368709120,"default":536870912}` (512 MiB for pilot/default if not overridden). The server checks stored catalog media usage before each upload.
+
+Current accepted upload limits use WhatsApp Cloud API’s documented maxima: JPEG/PNG/static WebP images 5 MB, MP4 video 16 MB, and PDF 100 MB. Oversized or signature-mismatched files are rejected. Instagram messaging has different limits (PNG/JPEG 8 MB, MP4/PDF 25 MB); WebP and Instagram files above those limits are not sent there. WhatsApp supports static WebP but not animated WebP. See [WhatsApp media types and limits](https://developers.facebook.com/documentation/business-messaging/whatsapp/business-phone-numbers/media#supported-media-types) and [Instagram messaging media specifications](https://developers.facebook.com/documentation/instagram-platform/instagram-api-with-instagram-login/messaging-api/).
+
+Meta media delivery follows each channel’s messaging window and permissions. WhatsApp/Instagram delivery requires a connected channel and a public Supabase bucket; the dashboard records attachment URLs for sent media.
 | GET/PUT | /api/knowledge | AI की जानकारी |
 | POST | /api/test-chat | बिना Meta के test |
 | GET | /api/channels | जुड़े हुए channels |
@@ -129,6 +159,24 @@ Customer reply करते ही 24 घंटे की window खुल ज�
 | GET | /api/events | live updates (SSE) |
 | GET/POST | /webhooks/meta | Meta webhooks |
 | GET/POST | /widget/:key/messages | website chat |
+
+Leads → **Import CSV** accepts CSV files up to 5 MB (5,000 rows maximum), maps columns, normalizes Indian phone numbers, and reports skipped rows. The sample CSV uses `name, phone, status, channel, looking_for, budget, preferred_area, notes`.
+
+## 7. Teams
+
+The **Teams** tab lists the owner and staff in its roster and headcount. It manages member profiles, roles, active/inactive access, monthly salary, incentives, deductions, and monthly payment records. Owners can create a one-time invitation link for a member to set their own password; links expire after seven days and can be regenerated. There is no email delivery configured, so the owner must share the copied link privately. Owners manage members and payroll. Manager payroll access is off by default and can be enabled in Settings → Teams; the API hides salary and payment fields and blocks payroll CSV export when it is off. Sales Executives and Support users can access only leads assigned to them, and cannot access Settings, team/payroll data, channels, or AI Knowledge. Role and assignment checks are enforced by the API, not just hidden in the interface.
+
+Leads can be assigned from the Leads table; Positive Customer assignment also assigns the underlying conversation. The Teams view summarizes assigned leads, call attempts, converted leads, and active monthly payroll cost. Attendance and salary-slip PDFs are not included.
+
+## 8. Positive Customers
+
+The sidebar’s **Positive Customers** view groups AI-detected price enquiries, call requests, site visits/bookings, and ready-to-buy signals. It keeps the customer’s triggering message and AI reason, and supports opening the conversation, calling, assigning a team member, correcting the theme, and marking an entry done, booked, or not interested. All detected signals remain visible for the single-theme examples; **Positive only** filters to customers whose total score meets the configured threshold. Repeated signals in the same theme count once toward that total. Correcting a theme recalculates its points while retaining bonuses. Every saved customer message creates a durable intent job, so rapid messages are analyzed separately and pending jobs resume after a server restart. The Settings tab lets the owner choose the sidebar label, enable themes, set per-theme confidence thresholds and score points, add custom themes, and configure the positive-score threshold and budget-sharing bonus. Default thresholds and scores are starting values and can be changed for each business.
+
+## 9. Calling
+
+The Inbox header, lead detail panel, Leads table, and Positive Customers entries offer a **Call** action. On mobile it opens the phone dialer. On desktop, when `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, and `TWILIO_FROM_NUMBER` are configured, Twilio calls the signed-in team member's phone first and then bridges the customer. Set each team member's phone number in Team settings. The Twilio number needs voice capability and permission to dial both destinations. `PUBLIC_URL` must be public HTTPS so Twilio can send signed status callbacks. Call history then updates connected/missed/no-answer and duration automatically. Without Twilio configuration, desktop opens WhatsApp chat and the team records the outcome manually. Every attempt is logged; older calls are available through **Load older calls**. Call recording and AI call summaries are not enabled.
+
+Twilio owner-first click-to-call is the Phase 2 telephony alternative. WhatsApp Business Calling API inside the browser is not enabled; it requires an eligible Cloud API number, user permission for outbound calls, WebRTC signaling, and separate pricing review. See Meta’s [Calling API overview](https://developers.facebook.com/documentation/business-messaging/whatsapp/calling), [business-initiated calling guide](https://developers.facebook.com/documentation/business-messaging/whatsapp/calling/business-initiated-calls), and [calling price card](https://developers.facebook.com/documentation/business-messaging/whatsapp/calling/pricing).
 
 ---
 

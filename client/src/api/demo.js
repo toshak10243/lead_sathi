@@ -34,10 +34,14 @@ let structured = {
 let kb = compileKb(structured);
 
 let business = { name: 'Surya Urja Solutions', industry: 'solar', city: 'Jaipur', owner_name: 'Vikram Singh', owner_phone: '+91 98290 00000', owner_email: 'owner@suryaurja.in', widget_key: '3f9a1c7be24d0a6f91c2', plan: 'pilot', settings: withDefaults({}) };
+let mediaItems = [];
+let mediaSequence = 1;
 let team = [
-  { id: 'u1', name: 'Vikram Singh', email: 'owner@suryaurja.in', role: 'owner', created_at: ago(60 * 24 * 20) },
-  { id: 'u2', name: 'Pooja (sales)', email: 'pooja@suryaurja.in', role: 'staff', created_at: ago(60 * 24 * 6) },
+  { id: 'u1', name: 'Vikram Singh', email: 'owner@suryaurja.in', phone: '+91 98290 00000', role: 'owner', account_status: 'active', monthly_salary: 0, monthly_incentive: 0, monthly_deductions: 0, payment_status: 'pending', leads_assigned: 0, calls_made: 0, leads_converted: 0, created_at: ago(60 * 24 * 20) },
+  { id: 'u2', name: 'Pooja (sales)', email: 'pooja@suryaurja.in', phone: '+91 98765 43210', role: 'sales_executive', account_status: 'active', monthly_salary: 28000, monthly_incentive: 2000, monthly_deductions: 500, payment_status: 'pending', leads_assigned: 0, calls_made: 0, leads_converted: 0, created_at: ago(60 * 24 * 6) },
 ];
+let positiveItems = [];
+let callItems = [];
 
 let channels = [
   { type: 'website', status: 'connected', display_name: 'suryaurja.in' },
@@ -130,6 +134,36 @@ const emit = (type, payload) => (listeners[type] || []).forEach(fn => fn(payload
 const touch = c => { c.lastAt = c.messages.at(-1).at; emit('conversation', { conversationId: c.id }); };
 const sys = (c, body) => c.messages.push({ id: mid(), sender: 'system', body, at: new Date().toISOString() });
 
+function recordDemoIntent(c, message) {
+  const text = message.toLowerCase();
+  const config = business.settings.positive_customers;
+  const patterns = [
+    ['price-enquiry', /\b(price|cost|rate|discount|kitna|kharcha)\b/],
+    ['call-requests', /\b(call|callback|phone|baat kar)\b/],
+    ['site-visit', /\b(visit|appointment|book|meet|survey)\b/],
+    ['ready-to-buy', /\b(buy|purchase|payment|availability|order|confirm)\b/],
+  ];
+  const matching = patterns.filter(([, pattern]) => pattern.test(text))
+    .map(([id]) => config.themes.find(theme => theme.id === id && theme.enabled))
+    .filter(Boolean);
+  if (!matching.length) return;
+  const trigger = c.messages.at(-1);
+  for (const theme of matching) {
+    positiveItems.unshift({
+      id: mid(), conversation_id: c.id, theme_id: theme.id, theme_name: theme.name,
+      reason: `Customer message matched ${theme.name.toLowerCase()}.`, confidence: 95,
+      trigger_message: message, score: theme.points, total_score: 0, status: 'new',
+      assigned_to: null, assigned_name: null, detected_at: trigger.at,
+      channel: c.channel, name: c.name, phone: c.phone,
+    });
+  }
+  for (const item of positiveItems) {
+    item.total_score = positiveItems.filter(signal => signal.conversation_id === item.conversation_id)
+      .reduce((sum, signal) => sum + signal.score, 0);
+  }
+  emit('positive-customer', { conversationId: c.id, added: matching.length });
+}
+
 // ---------- AI ----------
 let samplePromise = null;
 const getSample = () => (samplePromise ??= (async () => {
@@ -208,7 +242,7 @@ const find = id => convs.find(c => c.id === id);
 const summarize = c => {
   const last = c.messages.at(-1);
   const { messages, ...rest } = c;
-  return { ...clone(rest), lastBody: last?.body, lastSender: last?.sender };
+  return { ...clone(rest), assignedTo: c.assigned_to || null, assignedName: team.find(member => member.id === c.assigned_to)?.name || null, lastBody: last?.body, lastSender: last?.sender };
 };
 
 export const demoApi = {
@@ -247,18 +281,68 @@ export const demoApi = {
     return convs.filter(c => !tag || tag === 'all' || c.tag === tag).sort((a, b) => new Date(b.lastAt) - new Date(a.lastAt)).map(summarize);
   },
   async conversation(id) { await wait(40); const c = find(id); c.unread = false; return clone(c); },
+  async callLogs(id, offset = 0) { await wait(); return clone(callItems.filter(item => item.conversation_id === id).sort((a, b) => new Date(b.started_at) - new Date(a.started_at)).slice(offset, offset + 50)); },
+  async createCallLog(id, via) {
+    const c = find(id);
+    if (!c.phone || c.phone === '—') throw new Error('This lead does not have a phone number');
+    const item = { id: mid(), conversation_id: id, phone: c.phone, via: via === 'auto' ? 'whatsapp' : via, handoff: via === 'auto' ? 'whatsapp' : via, status: 'initiated', duration_seconds: null,
+      started_at: new Date().toISOString(), ended_at: null, caller_name: 'Vikram Singh', initiated_by: 'u1' };
+    callItems.unshift(item);
+    emit('call-log', { conversationId: id, callId: item.id });
+    return clone(item);
+  },
+  async updateCallLog(id, changes) {
+    const item = callItems.find(entry => entry.id === id);
+    if (!item) throw new Error('Call log not found');
+    Object.assign(item, changes, { ended_at: new Date().toISOString() });
+    emit('call-log', { conversationId: item.conversation_id, callId: item.id });
+    return clone(item);
+  },
+  async positiveCustomerCount() { await wait(); return { count: positiveItems.filter(item => item.status === 'new').length }; },
+  async positiveCustomers() { await wait(); return clone(positiveItems); },
+  async updatePositiveCustomer(id, changes) {
+    const item = positiveItems.find(signal => signal.id === id);
+    if (!item) throw new Error('Positive customer not found');
+    if (changes.theme_id) {
+      const themes = business.settings.positive_customers.themes;
+      const previous = themes.find(theme => theme.id === item.theme_id)?.points || 0;
+      const next = themes.find(theme => theme.id === changes.theme_id)?.points || 0;
+      const difference = next - previous;
+      item.score = Math.max(0, item.score + difference);
+      for (const signal of positiveItems.filter(signal => signal.conversation_id === item.conversation_id)) {
+        signal.total_score = Math.max(0, signal.total_score + difference);
+      }
+    }
+    Object.assign(item, changes);
+    if (changes.theme_id) item.theme_name = business.settings.positive_customers.themes.find(theme => theme.id === changes.theme_id)?.name || item.theme_name;
+    if (changes.assigned_to !== undefined) {
+      item.assigned_name = team.find(member => member.id === changes.assigned_to)?.name || null;
+      const conv = find(item.conversation_id);
+      if (conv) conv.assigned_to = changes.assigned_to;
+    }
+    emit('positive-customer', { conversationId: item.conversation_id, updated: true });
+    return clone(item);
+  },
   async sendOwner(id, text) {
     const c = find(id); c.messages.push({ id: mid(), sender: 'owner', body: text, at: new Date().toISOString() });
     emit('message', { conversationId: id }); touch(c);
   },
-  async update(id, { ai, tag }) {
+  async update(id, changes) {
     const c = find(id);
+    const { ai, tag, assigned_to } = changes;
     if (typeof ai === 'boolean') {
       c.ai = ai;
       sys(c, ai ? 'AI agent took the chat back' : 'You took over this chat. AI is paused.');
       emit('message', { conversationId: id });
     }
     if (tag) c.tag = tag;
+    if ('assigned_to' in changes) {
+      c.assigned_to = assigned_to;
+      for (const item of positiveItems.filter(signal => signal.conversation_id === id)) {
+        item.assigned_to = assigned_to;
+        item.assigned_name = team.find(member => member.id === assigned_to)?.name || null;
+      }
+    }
     touch(c);
   },
   /** Demo only: type as the customer to see the agent work. */
@@ -266,6 +350,7 @@ export const demoApi = {
     const c = find(id);
     c.messages.push({ id: mid(), sender: 'customer', body: text, at: new Date().toISOString() });
     emit('message', { conversationId: id }); touch(c);
+    recordDemoIntent(c, text);
     if (!c.ai) return;
     const s = business.settings.ai;
     const hit = s.handoff_keywords.find(k => k && text.toLowerCase().includes(k.toLowerCase()));
@@ -287,6 +372,7 @@ export const demoApi = {
       messages: [{ id: mid(), sender: 'customer', body: p.first, at: new Date().toISOString() }] };
     c.lastAt = c.messages[0].at;
     convs.unshift(c);
+    recordDemoIntent(c, p.first);
     addNotif('new_lead', `New inquiry (${p.channel}): ${p.name}`, c.id);
     emit('conversation', { conversationId: c.id });
     setTimeout(() => aiRespond(c), 300);
@@ -301,6 +387,56 @@ export const demoApi = {
   },
   async knowledge() { await wait(); return { content: kb, structured: clone(structured) }; },
   async saveKnowledge(content, s) { kb = content; structured = clone(s); await wait(300); },
+  async mediaCatalog() {
+    await wait();
+    const usedBytes = mediaItems.flatMap(item => item.media).reduce((sum, asset) => sum + asset.size_bytes, 0);
+    return { items: clone(mediaItems), storage: { usedBytes, limitBytes: 512 * 1024 * 1024, configured: true } };
+  },
+  async createCatalogItem(item) {
+    await wait(250);
+    const created = { ...clone(item), id: `demo-item-${mediaSequence++}`, media: [], created_at: new Date().toISOString(), updated_at: new Date().toISOString() };
+    mediaItems = [created, ...mediaItems];
+    return clone(created);
+  },
+  async importCatalogItems(rows) {
+    await wait(250);
+    const result = { imported: 0, updated: 0, skipped: 0, errors: [] };
+    for (const row of rows) {
+      if (!row.name?.trim()) {
+        result.skipped++;
+        result.errors.push({ rowNumber: row.rowNumber, name: '', reason: 'Name is required.' });
+        continue;
+      }
+      const existing = mediaItems.find(item => item.name.toLowerCase() === row.name.toLowerCase());
+      if (existing) {
+        Object.assign(existing, row, { media: existing.media, updated_at: new Date().toISOString() });
+        result.updated++;
+      } else {
+        mediaItems.unshift({ ...row, id: `demo-item-${mediaSequence++}`, media: [], created_at: new Date().toISOString(), updated_at: new Date().toISOString() });
+        result.imported++;
+      }
+    }
+    return result;
+  },
+  async updateCatalogItem(id, item) {
+    await wait(200);
+    mediaItems = mediaItems.map(current => current.id === id ? { ...current, ...clone(item), updated_at: new Date().toISOString() } : current);
+    return clone(mediaItems.find(current => current.id === id));
+  },
+  async deleteCatalogItem(id) { await wait(200); mediaItems = mediaItems.filter(item => item.id !== id); },
+  async uploadCatalogMedia(id, file) {
+    await wait(350);
+    const media_type = file.type.startsWith('image/') ? 'image' : file.type.startsWith('video/') ? 'video' : 'document';
+    const asset = { id: `demo-media-${mediaSequence++}`, item_id: id, public_url: URL.createObjectURL(file), original_name: file.name, mime_type: file.type, media_type, size_bytes: file.size };
+    mediaItems = mediaItems.map(item => item.id === id ? { ...item, media: [...item.media, asset] } : item);
+    return clone(asset);
+  },
+  async deleteCatalogMedia(itemId, mediaId) {
+    const item = mediaItems.find(current => current.id === itemId);
+    const asset = item?.media.find(current => current.id === mediaId);
+    if (asset?.public_url.startsWith('blob:')) URL.revokeObjectURL(asset.public_url);
+    mediaItems = mediaItems.map(current => current.id === itemId ? { ...current, media: current.media.filter(media => media.id !== mediaId) } : current);
+  },
   async channels() { await wait(); return clone(channels); },
   async connectWhatsApp({ display }) {
     await wait(1200);
@@ -324,13 +460,39 @@ export const demoApi = {
     return clone(business);
   },
   async team() { await wait(); return clone(team); },
-  async addMember({ name, email, role }) {
+  async addMember({ name, email, phone, role, joining_date, monthly_salary = 0, monthly_incentive = 0, monthly_deductions = 0 }) {
     await wait(400);
     if (team.some(t => t.email.toLowerCase() === email.toLowerCase())) throw new Error('This email is already registered');
-    const u = { id: 'u' + seq++, name: name || email, email, role: role === 'owner' ? 'owner' : 'staff', created_at: new Date().toISOString() };
-    team.push(u); return u;
+    const u = { id: 'u' + seq++, name: name || email, email, phone, role, joining_date, account_status: 'pending', monthly_salary, monthly_incentive, monthly_deductions, payment_status: 'pending', leads_assigned: 0, calls_made: 0, leads_converted: 0, created_at: new Date().toISOString(), inviteToken: 'demo-invite-token' };
+    team.push(u); return clone(u);
   },
-  async removeMember(id) { await wait(200); team = team.filter(t => t.id !== id); },
+  async updateTeamMember(id, changes) {
+    await wait(200);
+    const member = team.find(t => t.id === id);
+    if (!member) throw new Error('Team member not found');
+    Object.assign(member, changes);
+    return clone(member);
+  },
+  async resendTeamInvite(id) {
+    const member = team.find(t => t.id === id && t.account_status === 'pending');
+    if (!member) throw new Error('Pending team member not found');
+    member.inviteToken = 'demo-invite-token';
+    return clone(member);
+  },
+  async updateSalaryPayment(id, payment) {
+    const member = team.find(t => t.id === id);
+    if (!member) throw new Error('Team member not found');
+    Object.assign(member, { payment_status: payment.status, payment_date: payment.payment_date, payment_mode: payment.payment_mode, payment_notes: payment.notes });
+    return clone(member);
+  },
+  async exportTeamPayroll() { throw new Error('Payroll CSV export works in the live app.'); },
+  async inviteInfo() { throw new Error('Demo invitations are simulated and cannot be accepted.'); },
+  async acceptInvite() { throw new Error('Demo invitations are simulated and cannot be accepted.'); },
+  async removeMember(id) {
+    const member = team.find(t => t.id === id);
+    if (member) member.account_status = 'inactive';
+  },
   async exportCsv() { throw new Error('CSV export works in the live app. The demo has no real data.'); },
+  async importLeads() { throw new Error('CSV import works in the live app. The demo has no persistent database.'); },
   on(type, fn) { (listeners[type] ||= []).push(fn); return () => { listeners[type] = listeners[type].filter(f => f !== fn); }; },
 };

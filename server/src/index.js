@@ -6,6 +6,7 @@ import { config } from './config.js';
 import webhooks, { processMetaBody } from './routes/webhooks.js';
 import { crmCallbacks } from './routes/integrations.js';
 import { startInboundWorker } from './services/inbound.js';
+import { startIntentWorker } from './services/intent-jobs.js';
 import auth from './routes/auth.js';
 import api from './routes/api.js';
 import widget from './routes/widget.js';
@@ -30,6 +31,9 @@ app.use(helmet({
   crossOriginEmbedderPolicy: false,
 }));
 
+// The mapped JSON can be larger than the accepted 5 MB CSV.
+app.use('/api/leads/import', express.json({ limit: '12mb' }));
+app.use('/api/media/products/import', express.json({ limit: '6mb' }));
 // keep the raw body — needed to verify Meta's webhook signature
 app.use(express.json({ limit: '2mb', verify: (req, _res, buf) => { req.rawBody = buf; } }));
 
@@ -52,11 +56,13 @@ app.get('/readyz', async (_req, res) => {
   try {
     await pool.query('SELECT 1 FROM crm_deliveries LIMIT 0');
     await pool.query('SELECT 1 FROM inbound_jobs LIMIT 0');
+    await pool.query('SELECT 1 FROM intent_jobs LIMIT 0');
     res.json({
       status: 'ready',
       database: 'connected',
       queues: {
         inbound: (await pool.query("SELECT status,count(*)::int AS count FROM inbound_jobs GROUP BY status")).rows,
+        intent: (await pool.query("SELECT status,count(*)::int AS count FROM intent_jobs GROUP BY status")).rows,
         crm: (await pool.query("SELECT status,count(*)::int AS count FROM crm_deliveries GROUP BY status")).rows,
         ai: aiQueue.getMetrics(),
       },
@@ -84,6 +90,7 @@ app.use((err, req, res, next) => {
 });
 
 const stopInbound = process.env.NODE_ENV === 'test' ? () => {} : startInboundWorker(processMetaBody);
+const stopIntent = process.env.NODE_ENV === 'test' ? () => {} : startIntentWorker();
 const stopCrm = process.env.NODE_ENV === 'test' ? () => {} : startCrmWorker();
 const stopFollowups = process.env.NODE_ENV === 'test' ? () => {} : startFollowups();
 export const server = app.listen(config.port, () => {
@@ -92,7 +99,7 @@ export const server = app.listen(config.port, () => {
 });
 
 async function shutdown() {
-  stopInbound(); stopCrm(); stopFollowups();
+  stopInbound(); stopIntent(); stopCrm(); stopFollowups();
   server.close();
   await pool.end();
   process.exit(0);

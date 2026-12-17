@@ -30,6 +30,36 @@ CREATE TABLE IF NOT EXISTS users (
   created_at      timestamptz NOT NULL DEFAULT now()
 );
 
+ALTER TABLE users ADD COLUMN IF NOT EXISTS phone text;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS joining_date date;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS account_status text NOT NULL DEFAULT 'active';
+ALTER TABLE users ADD COLUMN IF NOT EXISTS token_version int NOT NULL DEFAULT 0;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS monthly_salary numeric(12,2) NOT NULL DEFAULT 0;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS monthly_incentive numeric(12,2) NOT NULL DEFAULT 0;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS monthly_deductions numeric(12,2) NOT NULL DEFAULT 0;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS invite_token_hash text;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS invite_expires_at timestamptz;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS invite_accepted boolean NOT NULL DEFAULT true;
+UPDATE users SET role = 'sales_executive' WHERE role = 'staff';
+CREATE UNIQUE INDEX IF NOT EXISTS users_invite_token_hash_idx
+  ON users(invite_token_hash) WHERE invite_token_hash IS NOT NULL;
+CREATE INDEX IF NOT EXISTS users_business_status_idx ON users(business_id, account_status, role);
+
+CREATE TABLE IF NOT EXISTS salary_payments (
+  id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  business_id     uuid NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+  user_id         uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  pay_month       date NOT NULL CHECK (extract(day FROM pay_month) = 1),
+  status          text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','paid')),
+  payment_date    date,
+  payment_mode    text NOT NULL DEFAULT '',
+  notes           text NOT NULL DEFAULT '',
+  updated_by      uuid REFERENCES users(id) ON DELETE SET NULL,
+  updated_at      timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (business_id, user_id, pay_month)
+);
+CREATE INDEX IF NOT EXISTS salary_payments_month_idx ON salary_payments(business_id, pay_month);
+
 -- Connected channels. Tokens come from Meta OAuth / Embedded Signup — never a password.
 CREATE TABLE IF NOT EXISTS channels (
   id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -60,6 +90,43 @@ CREATE TABLE IF NOT EXISTS knowledge_base (
   updated_at      timestamptz NOT NULL DEFAULT now()
 );
 
+CREATE TABLE IF NOT EXISTS catalog_items (
+  id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  business_id     uuid NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+  name            text NOT NULL,
+  category        text NOT NULL DEFAULT '',
+  collection      text NOT NULL DEFAULT '',
+  price_min       numeric(12,2),
+  price_max       numeric(12,2),
+  description     text NOT NULL DEFAULT '',
+  tags            text[] NOT NULL DEFAULT '{}',
+  stock_status    text NOT NULL DEFAULT 'in_stock' CHECK (stock_status IN ('in_stock','out_of_stock')),
+  created_at      timestamptz NOT NULL DEFAULT now(),
+  updated_at      timestamptz NOT NULL DEFAULT now(),
+  CHECK (price_min IS NULL OR price_min >= 0),
+  CHECK (price_max IS NULL OR price_max >= 0),
+  CHECK (price_min IS NULL OR price_max IS NULL OR price_max >= price_min),
+  UNIQUE (business_id, id)
+);
+CREATE INDEX IF NOT EXISTS catalog_items_business_stock_idx ON catalog_items(business_id, stock_status, updated_at DESC);
+ALTER TABLE catalog_items ADD COLUMN IF NOT EXISTS collection text NOT NULL DEFAULT '';
+
+CREATE TABLE IF NOT EXISTS catalog_media (
+  id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  business_id     uuid NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+  item_id         uuid NOT NULL,
+  storage_path    text NOT NULL UNIQUE,
+  public_url      text NOT NULL,
+  original_name   text NOT NULL,
+  mime_type       text NOT NULL,
+  media_type      text NOT NULL CHECK (media_type IN ('image','video','document')),
+  size_bytes      bigint NOT NULL CHECK (size_bytes > 0),
+  created_at      timestamptz NOT NULL DEFAULT now(),
+  FOREIGN KEY (business_id, item_id) REFERENCES catalog_items(business_id, id) ON DELETE CASCADE,
+  UNIQUE (business_id, id)
+);
+CREATE INDEX IF NOT EXISTS catalog_media_item_idx ON catalog_media(business_id, item_id, created_at);
+
 -- The person who sent the inquiry
 CREATE TABLE IF NOT EXISTS contacts (
   id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -76,6 +143,7 @@ CREATE TABLE IF NOT EXISTS conversations (
   id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   business_id     uuid NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
   contact_id      uuid NOT NULL REFERENCES contacts(id) ON DELETE CASCADE,
+  assigned_to     uuid REFERENCES users(id) ON DELETE SET NULL,
   channel_type    text NOT NULL,
   ai_enabled      boolean NOT NULL DEFAULT true,
   tag             text NOT NULL DEFAULT 'new' CHECK (tag IN ('new','hot','warm','cold')),
@@ -103,11 +171,74 @@ CREATE TABLE IF NOT EXISTS messages (
 CREATE INDEX IF NOT EXISTS msg_conv_idx ON messages(conversation_id, created_at);
 CREATE UNIQUE INDEX IF NOT EXISTS msg_ext_uniq ON messages(external_id) WHERE external_id IS NOT NULL;
 
+CREATE TABLE IF NOT EXISTS positive_customer_signals (
+  id                  uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  business_id         uuid NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+  conversation_id     uuid NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+  theme_id            text NOT NULL,
+  theme_name          text NOT NULL,
+  reason              text NOT NULL,
+  confidence          int NOT NULL CHECK (confidence BETWEEN 0 AND 100),
+  trigger_message_id  uuid NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+  trigger_message     text NOT NULL,
+  score               int NOT NULL DEFAULT 0 CHECK (score >= 0),
+  theme_points        int NOT NULL DEFAULT 0 CHECK (theme_points >= 0),
+  status              text NOT NULL DEFAULT 'new' CHECK (status IN ('new','done','booked','not_interested')),
+  assigned_to         uuid REFERENCES users(id) ON DELETE SET NULL,
+  detected_at         timestamptz NOT NULL DEFAULT now(),
+  created_at          timestamptz NOT NULL DEFAULT now(),
+  updated_at          timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (business_id, conversation_id, trigger_message_id, theme_id)
+);
+CREATE INDEX IF NOT EXISTS positive_signals_business_status_idx
+  ON positive_customer_signals(business_id, status, detected_at DESC);
+CREATE INDEX IF NOT EXISTS positive_signals_business_theme_idx
+  ON positive_customer_signals(business_id, theme_id, detected_at DESC);
+ALTER TABLE positive_customer_signals ADD COLUMN IF NOT EXISTS theme_points int NOT NULL DEFAULT 0;
+
+CREATE TABLE IF NOT EXISTS intent_jobs (
+  message_id uuid PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+  business_id uuid NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+  conversation_id uuid NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+  status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','processing','done','failed')),
+  attempts int NOT NULL DEFAULT 0,
+  next_attempt_at timestamptz NOT NULL DEFAULT now(),
+  locked_at timestamptz,
+  last_error text,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS intent_jobs_pending_idx ON intent_jobs(next_attempt_at) WHERE status IN ('pending','processing');
+
+CREATE TABLE IF NOT EXISTS call_logs (
+  id                  uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  business_id         uuid NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+  conversation_id     uuid NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+  initiated_by        uuid REFERENCES users(id) ON DELETE SET NULL,
+  caller_name         text NOT NULL,
+  phone               text NOT NULL,
+  via                 text NOT NULL CHECK (via IN ('phone','whatsapp','twilio')),
+  provider_sid        text,
+  status              text NOT NULL DEFAULT 'initiated' CHECK (status IN ('initiated','connected','missed','no_answer')),
+  duration_seconds    int CHECK (duration_seconds IS NULL OR duration_seconds BETWEEN 0 AND 86400),
+  started_at          timestamptz NOT NULL DEFAULT now(),
+  ended_at            timestamptz,
+  created_at          timestamptz NOT NULL DEFAULT now(),
+  updated_at          timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS call_logs_business_conversation_idx
+  ON call_logs(business_id, conversation_id, started_at DESC);
+ALTER TABLE call_logs ADD COLUMN IF NOT EXISTS provider_sid text;
+ALTER TABLE call_logs DROP CONSTRAINT IF EXISTS call_logs_via_check;
+ALTER TABLE call_logs ADD CONSTRAINT call_logs_via_check CHECK (via IN ('phone','whatsapp','twilio'));
+CREATE UNIQUE INDEX IF NOT EXISTS call_logs_provider_sid_idx ON call_logs(provider_sid) WHERE provider_sid IS NOT NULL;
+
 -- v2 additions (safe to re-run on an existing database)
 ALTER TABLE businesses     ADD COLUMN IF NOT EXISTS settings   jsonb NOT NULL DEFAULT '{}';
 ALTER TABLE knowledge_base ADD COLUMN IF NOT EXISTS structured jsonb NOT NULL DEFAULT '{}';
 ALTER TABLE conversations  ADD COLUMN IF NOT EXISTS followups  int   NOT NULL DEFAULT 0;
 ALTER TABLE conversations  ADD COLUMN IF NOT EXISTS ai_replies int   NOT NULL DEFAULT 0;
+ALTER TABLE conversations  ADD COLUMN IF NOT EXISTS assigned_to uuid REFERENCES users(id) ON DELETE SET NULL;
+CREATE INDEX IF NOT EXISTS conv_assignee_idx ON conversations(business_id, assigned_to, last_message_at DESC);
 
 -- Owner alerts (hot lead, needs call, unknown question)
 CREATE TABLE IF NOT EXISTS notifications (
@@ -166,6 +297,7 @@ CREATE INDEX IF NOT EXISTS crm_pending_idx ON crm_deliveries(next_attempt_at) WH
 CREATE INDEX IF NOT EXISTS crm_business_idx ON crm_deliveries(business_id,created_at DESC);
 ALTER TABLE messages ADD COLUMN IF NOT EXISTS provider_id text;
 ALTER TABLE messages ADD COLUMN IF NOT EXISTS error text;
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS media jsonb NOT NULL DEFAULT '[]';
 CREATE INDEX IF NOT EXISTS msg_provider_idx ON messages(provider_id) WHERE provider_id IS NOT NULL;
 ALTER TABLE conversations ADD COLUMN IF NOT EXISTS automation_version int NOT NULL DEFAULT 0;
 

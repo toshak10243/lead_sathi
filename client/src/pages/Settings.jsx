@@ -1,13 +1,14 @@
 import React, { useEffect, useState } from 'react';
 import CrmConnector from '../components/CrmConnector.jsx';
 import { api } from '../api/index.js';
-import { Icon, Switch, initials } from '../components/ui.jsx';
+import { Icon, Switch } from '../components/ui.jsx';
 import { withDefaults } from '../lib/settings.js';
 import { fieldsFor } from '../lib/fields.js';
 
 const TABS = [
   ['business', 'Business', 'home'], ['ai', 'AI agent', 'spark'], ['hours', 'Working hours', 'clock'], ['followups', 'Follow-ups', 'refresh'],
-  ['alerts', 'Alerts', 'bell'], ['team', 'Team', 'users'], ['integrations', 'Integrations', 'link'], ['plan', 'Plan & usage', 'card'],
+  ['alerts', 'Alerts', 'bell'], ['positive-customers', 'Positive Customers', 'spark'], ['teams', 'Teams', 'users'],
+  ['integrations', 'Integrations', 'link'], ['plan', 'Plan & usage', 'card'],
 ];
 const DAYS = [['mon', 'Mon'], ['tue', 'Tue'], ['wed', 'Wed'], ['thu', 'Thu'], ['fri', 'Fri'], ['sat', 'Sat'], ['sun', 'Sun']];
 const INDUSTRIES = ['solar', 'real estate', 'clinic', 'coaching', 'interior design', 'other'];
@@ -25,6 +26,14 @@ export default function Settings({ me, setMe, say }) {
   const dirty = JSON.stringify(biz) !== saved;
   const setB = (k, v) => setBiz(b => ({ ...b, [k]: v }));
   const setS = (group, k, v) => setBiz(b => ({ ...b, settings: { ...b.settings, [group]: { ...b.settings[group], [k]: v } } }));
+  const updateTheme = (id, changes) => setS('positive_customers', 'themes', s.positive_customers.themes.map(theme => theme.id === id ? { ...theme, ...changes } : theme));
+  const addTheme = () => {
+    const id = `custom-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    setS('positive_customers', 'themes', [...s.positive_customers.themes, {
+      id, name: 'New theme', description: 'Describe the customer intent the AI should recognize.',
+      enabled: true, confidence_threshold: 70, points: 20,
+    }]);
+  };
   const save = async () => {
     setBusy(true);
     try {
@@ -35,7 +44,7 @@ export default function Settings({ me, setMe, say }) {
     } catch (e) { say(e.message); }
     setBusy(false);
   };
-  const savable = !['team', 'plan','integrations'].includes(tab);
+  const savable = !['plan','integrations'].includes(tab);
 
   return (
     <div className="page settings">
@@ -120,7 +129,39 @@ export default function Settings({ me, setMe, say }) {
           <div className="note">Daily summaries and email delivery are not available yet. Dashboard alerts remain available.</div>
         </Panel>}
 
-        {tab === 'team' && <Team say={say} />}
+        {tab === 'positive-customers' && <Panel title="Positive Customers" desc="The AI checks each new customer message for these intent themes, including when chat replies are paused.">
+          <Row label="Sidebar name" desc="Choose the label your team prefers">
+            <Seg value={s.positive_customers.label} onChange={v => setS('positive_customers', 'label', v)} options={[[ 'Positive Customers', 'Positive Customers' ], [ 'Bookings', 'Bookings' ]]} />
+          </Row>
+          <Row label="Positive score threshold" desc="Score at or above this value is marked positive">
+            <input className="input" style={{ width: 90 }} type="number" min="0" max="1000" value={s.positive_customers.positive_score_threshold} onChange={e => setS('positive_customers', 'positive_score_threshold', Number(e.target.value))} aria-label="Positive score threshold" />
+          </Row>
+          <Row label="Budget shared score bonus" desc="Added when a customer explicitly shares a budget">
+            <input className="input" style={{ width: 90 }} type="number" min="0" max="500" value={s.positive_customers.score_rules.budget_shared} onChange={e => setS('positive_customers', 'score_rules', { ...s.positive_customers.score_rules, budget_shared: Number(e.target.value) })} aria-label="Budget shared score bonus" />
+          </Row>
+          {s.positive_customers.themes.map(theme => (
+            <section className="intent-theme-settings" key={theme.id}>
+              <div className="intent-theme-head">
+                <Switch on={theme.enabled} label={`Enable ${theme.name}`} onChange={enabled => updateTheme(theme.id, { enabled })} />
+                {theme.id.startsWith('custom-') && <button className="iconbtn" aria-label={`Remove ${theme.name}`} onClick={() => setS('positive_customers', 'themes', s.positive_customers.themes.filter(item => item.id !== theme.id))}><Icon name="trash" /></button>}
+              </div>
+              <div className="kgrid">
+                <Text id={`intent-name-${theme.id}`} label="Theme name" value={theme.name} onChange={name => updateTheme(theme.id, { name })} />
+                <div className="field"><label htmlFor={`intent-description-${theme.id}`}>Description / keywords for AI</label><textarea id={`intent-description-${theme.id}`} className="textarea" rows={2} value={theme.description} onChange={e => updateTheme(theme.id, { description: e.target.value })} /></div>
+                <div className="field"><label htmlFor={`intent-threshold-${theme.id}`}>AI confidence threshold (%)</label><input id={`intent-threshold-${theme.id}`} className="input" type="number" min="0" max="100" value={theme.confidence_threshold} onChange={e => updateTheme(theme.id, { confidence_threshold: Number(e.target.value) })} /></div>
+                <div className="field"><label htmlFor={`intent-points-${theme.id}`}>Score points</label><input id={`intent-points-${theme.id}`} className="input" type="number" min="0" max="500" value={theme.points} onChange={e => updateTheme(theme.id, { points: Number(e.target.value) })} /></div>
+              </div>
+            </section>
+          ))}
+          <div className="intent-add"><button className="btn" onClick={addTheme}><Icon name="plus" />Add custom theme</button></div>
+        </Panel>}
+
+        {tab === 'teams' && <Panel title="Teams" desc="Choose who may see salary and payment records.">
+          <Row label="Manager payroll access" desc="Managers can see salaries, payment status, and export payroll when enabled.">
+            <Switch on={s.teams.manager_can_view_payroll} label="Allow managers to view payroll" onChange={value => setS('teams', 'manager_can_view_payroll', value)} />
+          </Row>
+        </Panel>}
+
 
         {tab === 'integrations' && <Panel title="CRM connections" desc="Connect your CRM directly or through an automation workflow.">
           <CrmConnector owner={me?.user?.role==='owner'} say={say}>
@@ -170,44 +211,6 @@ function Keywords({ value, onChange }) {
       {value.map(k => <span key={k} className="kwchip">{k}<button aria-label={`Remove ${k}`} onClick={() => onChange(value.filter(x => x !== k))}><Icon name="x" /></button></span>)}
       <input aria-label="Add a word" placeholder="Add word…" value={t} onChange={e => setT(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); add(); } }} onBlur={add} />
     </div>
-  );
-}
-
-function Team({ say }) {
-  const [list, setList] = useState([]);
-  const [f, setF] = useState({ name: '', email: '', password: '', role: 'staff' });
-  const [busy, setBusy] = useState(false);
-  useEffect(() => { api.team().then(setList); }, []);
-  const add = async e => {
-    e.preventDefault(); setBusy(true);
-    try { const u = await api.addMember(f); setList(l => [...l, u]); setF({ name: '', email: '', password: '', role: 'staff' }); say(`${u.name} added`); } catch (x) { say(x.message); }
-    setBusy(false);
-  };
-  return (
-    <section className="card">
-      <div className="card-h" style={{ flexDirection: 'column', alignItems: 'flex-start', gap: 2 }}><h3 style={{ fontSize: 18 }}>Team</h3><span className="muted" style={{ fontSize: 14 }}>People who can log in, see chats and reply.</span></div>
-      <div className="card-b" style={{ display: 'flex', flexDirection: 'column', gap: 0, paddingInline: 0 }}>
-        {list.map(u => (
-          <div key={u.id} className="member">
-            <div className="av">{initials(u.name)}</div>
-            <div style={{ minWidth: 0, flex: 1 }}><b style={{ display: 'block' }}>{u.name}</b><span className="muted" style={{ fontSize: 13 }}>{u.email}</span></div>
-            <span className={'rolepill ' + u.role}>{u.role === 'owner' ? 'Owner' : 'Staff'}</span>
-            {u.role !== 'owner' && <button className="iconbtn" aria-label={`Remove ${u.name}`} onClick={async () => { await api.removeMember(u.id); setList(l => l.filter(x => x.id !== u.id)); say(`${u.name} removed`); }}><Icon name="trash" /></button>}
-          </div>
-        ))}
-      </div>
-      <form className="card-b addmember" onSubmit={add}>
-        <div className="eyebrow">Add a team member</div>
-        <div className="kgrid">
-          <Text id="t-name" label="Name" value={f.name} onChange={v => setF({ ...f, name: v })} />
-          <Text id="t-email" label="Email" type="email" value={f.email} onChange={v => setF({ ...f, email: v })} />
-          <Text id="t-pass" label="Temporary password" type="password" value={f.password} onChange={v => setF({ ...f, password: v })} hint="6+ characters. Share it with them privately." />
-          <div className="field"><label htmlFor="t-role">Role</label>
-            <select id="t-role" className="select" value={f.role} onChange={e => setF({ ...f, role: e.target.value })}><option value="staff">Staff: chats & leads</option><option value="owner">Owner: everything</option></select></div>
-        </div>
-        <div><button className="btn ink" disabled={busy || !f.email || f.password.length < 6}><Icon name="plus" />{busy ? 'Adding…' : 'Add member'}</button></div>
-      </form>
-    </section>
   );
 }
 

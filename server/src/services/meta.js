@@ -47,6 +47,17 @@ export async function sendWhatsAppText(channel, to, text) {
   });
 }
 
+export async function sendWhatsAppMedia(channel, to, asset, caption = '') {
+  const type = asset.media_type === 'document' ? 'document' : asset.media_type;
+  const attachment = { link: asset.public_url };
+  if (caption) attachment.caption = caption;
+  if (type === 'document') attachment.filename = asset.original_name;
+  return graph(`/${channel.phone_number_id}/messages`, {
+    method: 'POST', token: channel.access_token,
+    body: { messaging_product: 'whatsapp', recipient_type: 'individual', to, type, [type]: attachment },
+  });
+}
+
 /** First message to a lead-form phone number must be an approved template (24-hour rule). */
 export async function sendWhatsAppTemplate(channel, to, name, params = []) {
   return graph(`/${channel.phone_number_id}/messages`, {
@@ -67,6 +78,18 @@ export async function sendPageMessage(channel, recipientId, text) {
   return graph(`/me/messages`, {
     method: 'POST', token: channel.access_token,
     body: { recipient: { id: recipientId }, messaging_type: 'RESPONSE', message: { text } },
+  });
+}
+
+export async function sendPageMedia(channel, recipientId, asset) {
+  const type = asset.media_type === 'document' ? 'file' : asset.media_type;
+  return graph(`/me/messages`, {
+    method: 'POST', token: channel.access_token,
+    body: {
+      recipient: { id: recipientId },
+      messaging_type: 'RESPONSE',
+      message: { attachment: { type, payload: { url: asset.public_url, is_reusable: true } } },
+    },
   });
 }
 

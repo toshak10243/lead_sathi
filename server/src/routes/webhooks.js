@@ -5,8 +5,31 @@ import { config } from '../config.js';
 import * as meta from '../services/meta.js';
 import { handleInbound, findChannel } from '../services/agent.js';
 import { one, q } from '../db.js';
+import express from 'express';
+import { callbackUrl, outcomeFromCallback, verifyTwilioSignature } from '../services/calling.js';
+import { publish } from '../services/events.js';
 
 const r = Router();
+
+r.post('/twilio/calls/:id', express.urlencoded({ extended: false }), async (req, res) => {
+  const leg = req.query.leg;
+  if (!['owner', 'customer'].includes(leg) || !/^[0-9a-f-]{36}$/i.test(req.params.id)) return res.sendStatus(400);
+  if (!verifyTwilioSignature(callbackUrl(req.params.id, leg), req.body, req.get('x-twilio-signature'))) return res.sendStatus(401);
+  const result = outcomeFromCallback(leg, req.body);
+  if (!result) return res.sendStatus(200);
+  const call = await one('SELECT id, business_id, conversation_id, provider_sid FROM call_logs WHERE id=$1 AND via=$2', [req.params.id, 'twilio']);
+  if (!call) return res.sendStatus(404);
+  if (leg === 'owner' && call.provider_sid !== req.body.CallSid) return res.sendStatus(403);
+  if (leg === 'customer' && req.body.ParentCallSid && call.provider_sid !== req.body.ParentCallSid) return res.sendStatus(403);
+  const changed = await one(`UPDATE call_logs SET status=$2, duration_seconds=$3,
+      ended_at=CASE WHEN $4 THEN now() ELSE ended_at END, updated_at=now()
+    WHERE id=$1 AND ($5::boolean=false OR status='initiated')
+      AND (status<>'connected' OR $2='connected')
+      AND ($5::boolean=true OR ended_at IS NULL OR $4::boolean=true)
+    RETURNING id`, [call.id, result.status, result.duration, result.terminal, !!result.owner]);
+  if (changed) publish(call.business_id, 'call-log', { conversationId: call.conversation_id, callId: call.id });
+  res.sendStatus(200);
+});
 
 // 1) Meta checks the URL once when you save it
 r.get('/meta', (req, res) => {

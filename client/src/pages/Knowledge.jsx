@@ -3,6 +3,7 @@ import { presetKey } from '../lib/fields.js';
 import { api } from '../api/index.js';
 import { Icon, ScoreRing } from '../components/ui.jsx';
 import { normalizeKb, compileKb, kbScore } from '../lib/knowledge.js';
+import MediaCatalog from '../components/MediaCatalog.jsx';
 
 const TRY = ['5kW ka kitna?', 'Battery backup milega?', 'Sikar me service hai?', 'Kitne din me lag jayega?'];
 const SUGGESTED_Q = ['Is there a government subsidy?', 'Is EMI available?', 'What is the warranty?', 'How long does installation take?', 'Do you serve my city?', 'Which brand of panels?', 'Is maintenance included?', 'What documents are needed?'];
@@ -12,6 +13,7 @@ export default function Knowledge({ say, me }) {
   const [savedText, setSavedText] = useState('');
   const [busy, setBusy] = useState(false);
   const [preview, setPreview] = useState(false);
+  const [activeTab, setActiveTab] = useState('knowledge');
   useEffect(() => { api.knowledge().then(r => { const k = normalizeKb(r.structured, r.content); setKb(k); setSavedText(JSON.stringify(k)); }); }, []);
   const compiled = useMemo(() => (kb ? compileKb(kb) : ''), [kb]);
   if (!kb) return <div className="page"><p className="muted">Loading…</p></div>;
@@ -34,13 +36,20 @@ export default function Knowledge({ say, me }) {
     <div className="page">
       <div className="pagehead">
         <div style={{ flex: 1 }}>
-          <h2>Teach the AI your business</h2>
-          <p>Fill in what customers usually ask about. The AI answers only from this, and alerts you when a question isn’t covered.</p>
+          <h2>{activeTab === 'knowledge' ? 'Teach the AI your business' : 'Media & Catalog'}</h2>
+          <p>{activeTab === 'knowledge'
+            ? 'Fill in what customers usually ask about. The AI answers only from this, and alerts you when a question isn’t covered.'
+            : 'Manage products, prices, stock, photos, videos, and catalogs the AI can share.'}</p>
         </div>
-        <button className="btn sun" disabled={!dirty || busy} onClick={save}>{busy ? 'Saving…' : dirty ? 'Save changes' : 'Saved'}</button>
+        {activeTab === 'knowledge' && <button className="btn sun" disabled={!dirty || busy} onClick={save}>{busy ? 'Saving…' : dirty ? 'Save changes' : 'Saved'}</button>}
       </div>
 
-      <section className="kb">
+      <div className="knowledge-tabs" role="tablist" aria-label="AI Knowledge sections">
+        <button role="tab" aria-selected={activeTab === 'knowledge'} onClick={() => setActiveTab('knowledge')}>Business knowledge</button>
+        <button role="tab" aria-selected={activeTab === 'media'} onClick={() => setActiveTab('media')}>Media & Catalog</button>
+      </div>
+
+      {activeTab === 'knowledge' ? <section className="kb">
         <div style={{ display: 'flex', flexDirection: 'column', gap: 14, minWidth: 0 }}>
           <Section icon="home" title="Business profile" hint="Who you are and where you work">
             <div className="kgrid">
@@ -114,7 +123,7 @@ export default function Knowledge({ say, me }) {
             {preview && <pre className="kbpre">{compiled || '(empty)'}</pre>}
           </div>
         </aside>
-      </section>
+      </section> : <MediaCatalog me={me} say={say} />}
     </div>
   );
 }

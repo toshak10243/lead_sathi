@@ -1,61 +1,151 @@
 import React, { useEffect, useState } from 'react';
 import { api } from '../api/index.js';
 import { leadFields } from '../lib/fields.js';
-import { Avatar, Tag, ChannelChip, Icon, timeAgo } from '../components/ui.jsx';
+import { Tag, ChannelChip, Icon, timeAgo } from '../components/ui.jsx';
+import ImportLeadsModal from '../components/ImportLeadsModal.jsx';
+import { CallButton } from '../components/CallControls.jsx';
 
 const ORDER = { hot: 0, new: 1, warm: 2, cold: 3 };
+const IMPORT_FIELDS = [['looking_for', 'Looking for'], ['budget', 'Budget'], ['preferred_area', 'Preferred area']];
 
 export default function Leads({ me, go, say }) {
-  const cols = leadFields(me?.business).slice(0, 3);
   const [rows, setRows] = useState([]);
   const [f, setF] = useState('all');
   const [q, setQ] = useState('');
-  useEffect(() => { const l = () => api.conversations('all').then(setRows); l(); return api.on('conversation', l); }, []);
+  const [importOpen, setImportOpen] = useState(false);
+  const [hiddenColumns, setHiddenColumns] = useState([]);
+  const [shownExtras, setShownExtras] = useState([]);
+  const [pageSize, setPageSize] = useState(25);
+  const [page, setPage] = useState(1);
+  const [density, setDensity] = useState('compact');
+  const [team, setTeam] = useState([]);
+  const canAssign = ['owner','manager'].includes(me?.user?.role);
+  const refresh = () => api.conversations('all').then(setRows).catch(e => say?.(e.message));
+  useEffect(() => { refresh(); return api.on('conversation', refresh); }, []);
+  useEffect(() => {
+    if (api.mode !== 'real' || !['sales_executive','support'].includes(me?.user?.role)) return undefined;
+    const timer = setInterval(refresh, 15000);
+    return () => clearInterval(timer);
+  }, [me?.user?.role]);
+  useEffect(() => {
+    if (canAssign) api.team().then(setTeam).catch(e => say?.(e.message));
+  }, [canAssign, say]);
+  const primaryFields = leadFields(me?.business).slice(0, 3);
+  const extraFields = IMPORT_FIELDS.filter(([key]) =>
+    !primaryFields.some(([existing, label]) => existing === key ||
+      (key === 'looking_for' && label.toLowerCase() === 'looking for') ||
+      (key === 'preferred_area' && label.toLowerCase() === 'preferred area')) &&
+    rows.some(row => row.lead?.[key]));
+  const cols = [...primaryFields, ...extraFields];
+  const availableColumns = [
+    ['name', 'Name'], ['phone', 'Phone'], ['status', 'Status'], ['channel', 'Channel'],
+    ...(canAssign ? [['assignee', 'Assigned to']] : []),
+    ...cols.map(([key, label]) => [`field:${key}`, label]),
+    ['summary', 'AI summary'], ['last', 'Last'],
+  ];
+  const visible = key => key === 'name' || (!hiddenColumns.includes(key) &&
+    !extraFields.some(([extra]) => key === `field:${extra}` && !shownExtras.includes(extra)));
+  const toggleColumn = key => {
+    const extra = extraFields.find(([field]) => key === `field:${field}`)?.[0];
+    if (extra) setShownExtras(current => current.includes(extra) ? current.filter(value => value !== extra) : [...current, extra]);
+    else setHiddenColumns(current => current.includes(key) ? current.filter(value => value !== key) : [...current, key]);
+  };
+  const fieldValue = (row, key) =>
+    (key === 'config' || key === 'need' ? row.lead?.looking_for :
+      key === 'location' || key === 'city' ? row.lead?.preferred_area : '') || row.lead?.[key];
   const counts = rows.reduce((a, r) => ({ ...a, [r.tag]: (a[r.tag] || 0) + 1 }), {});
   const shown = rows
     .filter(r => f === 'all' || r.tag === f)
     .filter(r => !q || `${r.name} ${r.phone} ${Object.values(r.lead || {}).join(' ')}`.toLowerCase().includes(q.toLowerCase()))
     .sort((a, b) => ORDER[a.tag] - ORDER[b.tag] || new Date(b.lastAt) - new Date(a.lastAt));
+  const pageCount = Math.max(1, Math.ceil(shown.length / pageSize));
+  const currentPage = Math.min(page, pageCount);
+  const pageRows = shown.slice((currentPage - 1) * pageSize, currentPage * pageSize);
   const label = (k, l) => `${l}${counts[k] ? ' · ' + counts[k] : ''}`;
+  const assign = async (row, assigned_to) => {
+    try {
+      await api.update(row.id, { assigned_to: assigned_to || null });
+      setRows(current => current.map(item => item.id === row.id ? {
+        ...item,
+        assignedTo: assigned_to || null,
+        assignedName: team.find(member => member.id === assigned_to)?.name || null,
+      } : item));
+    } catch (e) { say?.(e.message); }
+  };
 
   return (
-    <div className="page">
-      <div className="pagehead">
-        <div style={{ flex: 1 }}>
-          <h2>Every inquiry, sorted</h2>
-          <p>The AI pulls the name, number and key details out of each chat and fills this table. Click a row to open the chat.</p>
-        </div>
-        <button className="btn" onClick={() => api.exportCsv().catch(e => say?.(e.message))}><Icon name="download" />Export CSV</button>
-      </div>
-
-      <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center' }}>
+    <div className={`page leads-page density-${density}`}>
+      <div className="leads-toolbar">
         <div className="seg" role="group" aria-label="Filter">
           {[['all', 'All'], ['hot', 'Hot'], ['warm', 'Warm'], ['new', 'New'], ['cold', 'Junk']].map(([k, l]) =>
-            <button key={k} aria-pressed={f === k} onClick={() => setF(k)}>{k === 'all' ? `${l} · ${rows.length}` : label(k, l)}</button>)}
+            <button key={k} aria-pressed={f === k} onClick={() => { setF(k); setPage(1); }}>{k === 'all' ? `${l} · ${rows.length}` : label(k, l)}</button>)}
         </div>
-        <label className="search" style={{ flex: '1 1 220px', maxWidth: 340 }}><Icon name="search" /><span className="sr">Search</span>
-          <input placeholder="Search name, number or details" value={q} onChange={e => setQ(e.target.value)} /></label>
+        <label className="search"><Icon name="search" /><span className="sr">Search</span>
+          <input placeholder="Search name, number or details" value={q} onChange={e => { setQ(e.target.value); setPage(1); }} /></label>
+        {canAssign && <div className="leads-actions">
+          <button className="btn" onClick={() => setImportOpen(true)}><Icon name="upload" />Import CSV</button>
+          <button className="btn" onClick={() => api.exportCsv().catch(e => say?.(e.message))}><Icon name="download" />Export CSV</button>
+        </div>}
       </div>
 
-      <div className="card tablewrap">
-        <table>
-          <thead><tr><th>Name</th><th>Phone</th><th>Status</th><th>Channel</th>{cols.map(([k, l]) => <th key={k}>{l}</th>)}<th>AI summary</th><th>Last</th></tr></thead>
+      <div className="card tablewrap leads-table-wrap">
+        <table className="leads-table">
+          <colgroup>
+            {visible('name') && <col className="leads-col-name" />}
+            {visible('phone') && <col className="leads-col-phone" />}
+            {visible('status') && <col className="leads-col-status" />}
+            {visible('channel') && <col className="leads-col-channel" />}
+            {canAssign && visible('assignee') && <col className="leads-col-assignee" />}
+            {cols.filter(([key]) => visible(`field:${key}`)).map(([key, label]) => {
+              const labelText = label.toLowerCase();
+              const kind = key === 'budget' || labelText === 'budget'
+                ? 'budget'
+                : key === 'preferred_area' || key === 'location' || labelText.includes('preferred area')
+                  ? 'preferred'
+                  : key === 'looking_for' || key === 'config' || labelText.includes('looking for')
+                    ? 'looking'
+                    : 'field';
+              return <col key={key} className={`leads-col-${kind}`} />;
+            })}
+            {visible('summary') && <col className="leads-col-summary" />}
+            {visible('last') && <col className="leads-col-last" />}
+          </colgroup>
+          <thead><tr>{availableColumns.filter(([key]) => visible(key)).map(([key, label]) => <th key={key}>{label}</th>)}</tr></thead>
           <tbody>
-            {shown.map(r => (
+            {pageRows.map(r => (
               <tr key={r.id} onClick={() => go('inbox', r.id)}>
-                <td><div className="who"><Avatar name={r.name} channel={r.channel} /><b>{r.name}</b></div></td>
-                <td className="mono" style={{ fontSize: 13, whiteSpace: 'nowrap' }}>{r.phone && r.phone !== '—' ? r.phone : <span className="muted">Not shared</span>}</td>
-                <td><Tag tag={r.tag} /></td>
-                <td><ChannelChip type={r.channel} /></td>
-                {cols.map(([k]) => <td key={k} style={{ whiteSpace: 'nowrap' }}>{r.lead?.[k] || <span className="muted">—</span>}</td>)}
-                <td className="sum">{r.summary || <span className="muted">—</span>}</td>
-                <td className="time">{timeAgo(r.lastAt)}</td>
+                {visible('name') && <td><div className="who"><b title={r.name}>{r.name}</b><CallButton conversationId={r.id} phone={r.phone} name={r.name} say={say} compact /></div></td>}
+                {visible('phone') && <td className="mono" title={r.phone && r.phone !== '—' ? r.phone : ''}>{r.phone && r.phone !== '—' ? r.phone : <span className="muted">Not shared</span>}</td>}
+                {visible('status') && <td><Tag tag={r.tag} /></td>}
+                {visible('channel') && <td title={r.channel || 'Imported'}><ChannelChip type={r.channel} /></td>}
+                {canAssign && visible('assignee') && <td onClick={e => e.stopPropagation()}>
+                  <select className="select leads-assignee" aria-label={`Assign ${r.name}`} value={r.assignedTo || ''} onChange={e => assign(r, e.target.value)}>
+                    <option value="">Unassigned</option>
+                    {team.filter(member => member.account_status === 'active' || member.id === r.assignedTo).map(member => (
+                      <option key={member.id} value={member.id}>{member.name}{member.account_status === 'inactive' ? ' (inactive)' : ''}</option>
+                    ))}
+                  </select>
+                </td>}
+                {cols.filter(([key]) => visible(`field:${key}`)).map(([k]) => <td className="lead-value" key={k} title={fieldValue(r, k) || ''}>{fieldValue(r, k) || <span className="muted">—</span>}</td>)}
+                {visible('summary') && <td className="sum" title={r.summary || ''}><div className="summary-clamp">{r.summary || <span className="muted">—</span>}</div></td>}
+                {visible('last') && <td className="time">{timeAgo(r.lastAt)}</td>}
               </tr>
             ))}
-            {shown.length === 0 && <tr><td colSpan={9} className="muted" style={{ textAlign: 'center', padding: 28 }}>No leads match this filter</td></tr>}
+            {shown.length === 0 && <tr><td colSpan={availableColumns.filter(([key]) => visible(key)).length} className="muted" style={{ textAlign: 'center', padding: 28 }}>No leads match this filter</td></tr>}
           </tbody>
         </table>
       </div>
+      <div className="leads-table-controls">
+        <details className="leads-column-menu"><summary className="btn sm">Columns</summary><div className="leads-column-options">
+          {availableColumns.map(([key, title]) => <label key={key}><input type="checkbox" checked={visible(key)} disabled={key === 'name'} onChange={() => toggleColumn(key)} />{title}</label>)}
+        </div></details>
+        <label>Density <select className="select" value={density} onChange={e => setDensity(e.target.value)}><option value="compact">Compact</option><option value="comfortable">Comfortable</option></select></label>
+        <label>Rows <select className="select" value={pageSize} onChange={e => { setPageSize(Number(e.target.value)); setPage(1); }}><option value={25}>25</option><option value={50}>50</option><option value={100}>100</option></select></label>
+        <span className="leads-page-count">{shown.length ? `${(currentPage - 1) * pageSize + 1}–${Math.min(currentPage * pageSize, shown.length)} of ${shown.length}` : '0 leads'}</span>
+        <button className="btn sm" disabled={currentPage === 1} onClick={() => setPage(currentPage - 1)}>Previous</button>
+        <button className="btn sm" disabled={currentPage === pageCount} onClick={() => setPage(currentPage + 1)}>Next</button>
+      </div>
+      {importOpen && canAssign && <ImportLeadsModal me={me} onClose={() => setImportOpen(false)} onImported={refresh} />}
     </div>
   );
 }

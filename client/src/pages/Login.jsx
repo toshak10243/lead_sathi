@@ -1,18 +1,28 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { api } from '../api/index.js';
 import { Logo } from '../components/ui.jsx';
 
-export default function Login({ onDone }) {
+export default function Login({ onDone, inviteToken }) {
   const [mode, setMode] = useState('login');
-  const [f, setF] = useState({ email: '', password: '', businessName: '', name: '', city: 'Jaipur', phone: '' });
+  const [f, setF] = useState({ email: '', password: '', confirmPassword: '', businessName: '', name: '', city: 'Jaipur', phone: '' });
+  const [invite, setInvite] = useState(null);
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
   const set = k => e => setF({ ...f, [k]: e.target.value });
+  const inviteMode = !!inviteToken;
+
+  useEffect(() => {
+    if (!inviteToken) return;
+    api.inviteInfo(inviteToken).then(setInvite).catch(e => setErr(e.message));
+  }, [inviteToken]);
 
   const submit = async e => {
     e.preventDefault(); setErr(''); setBusy(true);
     try {
-      if (mode === 'login') await api.login(f.email, f.password);
+      if (inviteMode) {
+        if (f.password !== f.confirmPassword) throw new Error('Passwords do not match.');
+        await api.acceptInvite(inviteToken, f.password);
+      } else if (mode === 'login') await api.login(f.email, f.password);
       else await api.signup({ ...f, industry: 'solar' });
       onDone();
     } catch (x) { setErr(x.message); }
@@ -28,17 +38,20 @@ export default function Login({ onDone }) {
       </div>
       <div className="login-form">
         <form onSubmit={submit}>
-          <h2 style={{ fontSize: 26 }}>{mode === 'login' ? 'Log in' : 'Create your account'}</h2>
-          {mode === 'signup' && <>
+          <h2 style={{ fontSize: 26 }}>{inviteMode ? 'Accept your invitation' : mode === 'login' ? 'Log in' : 'Create your account'}</h2>
+          {inviteMode && invite && <div className="note">Welcome, <b>{invite.name}</b>. Your login is {invite.email} ({invite.role.replaceAll('_',' ')}).</div>}
+          {inviteMode && !invite && !err && <p className="muted">Checking invitation…</p>}
+          {!inviteMode && mode === 'signup' && <>
             <div className="field"><label htmlFor="l-biz">Business name</label><input id="l-biz" className="input" required value={f.businessName} onChange={set('businessName')} /></div>
             <div className="field"><label htmlFor="l-name">Your name</label><input id="l-name" className="input" value={f.name} onChange={set('name')} /></div>
             <div className="field"><label htmlFor="l-phone">WhatsApp number (for alerts)</label><input id="l-phone" className="input" value={f.phone} onChange={set('phone')} /></div>
           </>}
-          <div className="field"><label htmlFor="l-email">Email</label><input id="l-email" type="email" className="input" required value={f.email} onChange={set('email')} /></div>
-          <div className="field"><label htmlFor="l-pass">Password</label><input id="l-pass" type="password" className="input" required minLength={6} value={f.password} onChange={set('password')} /></div>
+          {!inviteMode && <div className="field"><label htmlFor="l-email">Email</label><input id="l-email" type="email" className="input" required value={f.email} onChange={set('email')} /></div>}
+          <div className="field"><label htmlFor="l-pass">{inviteMode ? 'Create password' : 'Password'}</label><input id="l-pass" type="password" className="input" required minLength={inviteMode ? 8 : 6} value={f.password} onChange={set('password')} /></div>
+          {inviteMode && <div className="field"><label htmlFor="l-confirm-pass">Confirm password</label><input id="l-confirm-pass" type="password" className="input" required minLength={8} value={f.confirmPassword} onChange={set('confirmPassword')} /></div>}
           {err && <div className="err">{err}</div>}
-          <button className="btn sun" disabled={busy}>{busy ? 'Please wait…' : mode === 'login' ? 'Log in' : 'Create account'}</button>
-          <button type="button" className="btn ghost" onClick={() => setMode(mode === 'login' ? 'signup' : 'login')}>{mode === 'login' ? 'New business? Create an account' : 'Already have an account? Log in'}</button>
+          <button className="btn sun" disabled={busy || (inviteMode && !invite)}>{busy ? 'Please wait…' : inviteMode ? 'Activate account' : mode === 'login' ? 'Log in' : 'Create account'}</button>
+          {!inviteMode && <button type="button" className="btn ghost" onClick={() => setMode(mode === 'login' ? 'signup' : 'login')}>{mode === 'login' ? 'New business? Create an account' : 'Already have an account? Log in'}</button>}
         </form>
       </div>
     </div>

@@ -9,7 +9,7 @@ import 'dotenv/config';
 // All writes go into a fresh schema, never existing business tables.
 const schema = 'ls_test_' + randomUUID().replaceAll('-','');
 const admin = new pg.Client({connectionString:process.env.DATABASE_URL,connectionTimeoutMillis:4000});
-let pool, server, crm, agent, base, token, businessId, userId;
+let pool, server, crm, agent, intentJobs, base, token, businessId, userId;
 const originalFetch = global.fetch;
 let aiResponse = {reply:'Please share your budget.',lead:{},tag:'warm',summary:'Inquiry',owner_alert:''};
 let blockGeneration;
@@ -19,6 +19,8 @@ before(async () => {
   process.env.PGOPTIONS = `-c search_path=${schema},public`;
   process.env.NODE_ENV='test'; process.env.PORT='0';
   process.env.GEMINI_API_KEY='test-key-never-sent-outside'; process.env.ANTHROPIC_API_KEY='';
+  process.env.SUPABASE_URL='https://storage.example.test';
+  process.env.SUPABASE_SERVICE_ROLE_KEY='test-storage-key';
   global.fetch = async (url,options) => {
     if (String(url).startsWith('https://generativelanguage.googleapis.com/')) {
       if (blockGeneration) await blockGeneration();
@@ -32,6 +34,7 @@ before(async () => {
   if (!server.listening) await new Promise(resolve=>server.once('listening',resolve));
   base=`http://127.0.0.1:${server.address().port}`;
   crm=await import('../src/services/crm.js'); agent=await import('../src/services/agent.js');
+  intentJobs=await import('../src/services/intent-jobs.js');
 });
 after(async () => {
   global.fetch=originalFetch;
@@ -57,6 +60,59 @@ test('sales pilot reliability',async t => {
     assert.equal(me.data.business.owner_phone,'919876543210');
     assert.equal(me.data.setup.knowledge,false);
     await pool.query("UPDATE businesses SET settings=$2 WHERE id=$1",[businessId,{ai:{reply_delay_sec:0},integrations:{webhook_url:'https://crm.example/bridge'}}]);
+  });
+  await t.test('CSV imports normalize phones, skip invalid and duplicate rows, and update leads',async()=>{
+    const first=await request('/api/leads/import',{method:'POST',body:{duplicateMode:'skip',rows:[
+      {rowNumber:2,name:'Imported lead',phone:'+91 98765-43299',leadFields:{looking_for:'2 BHK',budget:'₹80 L'},notes:'First note'},
+      {rowNumber:3,name:'Repeated phone',phone:'9876543299'},
+      {rowNumber:4,name:'Invalid phone',phone:'1234'},
+    ]}});
+    assert.equal(first.status,200);
+    assert.deepEqual([first.data.imported,first.data.updated,first.data.skipped,first.data.errors.length],[1,0,2,2]);
+    const created=(await pool.query(`SELECT ct.phone,ct.channel_type,c.tag,c.lead_fields,c.summary,c.ai_enabled,c.unread
+      FROM contacts ct JOIN conversations c ON c.contact_id=ct.id
+      WHERE ct.business_id=$1 AND ct.phone='9876543299'`,[businessId])).rows[0];
+    assert.equal(created.phone,'9876543299');assert.equal(created.channel_type,'imported');assert.equal(created.tag,'new');
+    assert.equal(created.lead_fields.looking_for,'2 BHK');assert.equal(created.summary,'First note');
+    assert.equal(created.ai_enabled,false);assert.equal(created.unread,false);
+
+    const updated=await request('/api/leads/import',{method:'POST',body:{duplicateMode:'update',rows:[
+      {rowNumber:2,name:'Updated lead',phone:'09876543299',status:'Hot',channel:'Trade Show',leadFields:{preferred_area:'South Bengaluru'},notes:'Updated note'},
+    ]}});
+    assert.deepEqual([updated.data.imported,updated.data.updated,updated.data.skipped],[0,1,0]);
+    const lead=(await pool.query(`SELECT ct.name,ct.phone,ct.channel_type,c.tag,c.lead_fields,c.summary
+      FROM contacts ct JOIN conversations c ON c.contact_id=ct.id
+      WHERE ct.business_id=$1 AND ct.phone='9876543299'`,[businessId])).rows[0];
+    assert.deepEqual(lead,{name:'Updated lead',phone:'9876543299',channel_type:'Trade Show',tag:'hot',
+      lead_fields:{looking_for:'2 BHK',budget:'₹80 L',preferred_area:'South Bengaluru',notes:'Updated note'},summary:'Updated note'});
+
+    const exported=await originalFetch(base+'/api/export.csv',{headers:{Authorization:`Bearer ${token}`}});
+    const {parseCsv}=await import('../../client/src/lib/csv.js');
+    const parsed=parseCsv(await exported.text());
+    assert.deepEqual(parsed.headers.slice(0,8),['name','phone','status','channel','looking_for','budget','preferred_area','notes']);
+    const exportedLead=parsed.rows.find(row=>row.cells[1]==='9876543299');
+    assert.ok(exportedLead);
+    const values=Object.fromEntries(parsed.headers.map((header,index)=>[header,exportedLead.cells[index]]));
+    const roundTrip=await request('/api/leads/import',{method:'POST',body:{duplicateMode:'update',rows:[{
+      name:values.name,phone:values.phone,status:values.status,channel:values.channel,
+      leadFields:{looking_for:values.looking_for,budget:values.budget,preferred_area:values.preferred_area},
+      notes:values.notes,
+    }]}});
+    assert.deepEqual([roundTrip.data.imported,roundTrip.data.updated,roundTrip.data.skipped],[0,1,0]);
+    const reimported=(await pool.query(`SELECT c.tag,c.channel_type FROM conversations c JOIN contacts ct ON ct.id=c.contact_id
+      WHERE ct.business_id=$1 AND ct.phone='9876543299'`,[businessId])).rows[0];
+    assert.deepEqual(reimported,{tag:'hot',channel_type:'Trade Show'});
+  });
+  await t.test('500-row CSV import completes within 30 seconds',async()=>{
+    const rows=Array.from({length:500},(_,i)=>({rowNumber:i+2,name:`Bulk lead ${i}`,phone:String(7999000000+i)}));
+    const started=performance.now();
+    const result=await request('/api/leads/import',{method:'POST',body:{duplicateMode:'skip',rows}});
+    const elapsed=performance.now()-started;
+    assert.equal(result.status,200);
+    assert.deepEqual([result.data.imported,result.data.updated,result.data.skipped],[500,0,0]);
+    assert.ok(elapsed<30000,`500-row import took ${Math.round(elapsed)} ms`);
+    const duplicates=await request('/api/leads/import',{method:'POST',body:{duplicateMode:'skip',rows}});
+    assert.deepEqual([duplicates.data.imported,duplicates.data.skipped],[0,500]);
   });
   let conversationId;
   await t.test('actual extracted name replaces placeholder; phone creates CRM outbox entry',async()=>{
@@ -110,15 +166,70 @@ test('sales pilot reliability',async t => {
     await assert.rejects(agent.deliver({status:'disconnected'},{channel_type:'whatsapp',external_id:'real-customer'},'hello'),/disconnected/);
     assert.deepEqual(await agent.deliver(null,{external_id:'test-example'},'hello'),{status:'local'});
   });
-  await t.test('staff cannot change integration, cannot see another business history; removed access is rejected',async()=>{
-    const member=await request('/api/team',{method:'POST',body:{email:'staff@example.test',password:'staff-pass-123',name:'Staff'}});
-    const login=await request('/auth/login',{method:'POST',body:{email:'staff@example.test',password:'staff-pass-123'}});
-    assert.equal((await request('/api/settings',{method:'PUT',body:{name:'Wrong'},auth:login.data.token})).status,403);
-    assert.equal((await request('/api/integrations/deliveries',{auth:login.data.token})).status,403);
-    await request(`/api/team/${member.data.id}`,{method:'DELETE'});
-    assert.equal((await request('/api/me',{auth:login.data.token})).status,401);
+  await t.test('team invitations, payroll permissions, and assigned-only sales access',async()=>{
+    const teamContact=await pool.query(`INSERT INTO contacts(business_id,channel_type,external_id,name,phone)
+      VALUES ($1,'website',$2,'Assigned team lead','9876543211') RETURNING id`,
+    [businessId,`sample-team-${randomUUID()}`]);
+    const teamConversation=(await pool.query(`INSERT INTO conversations(business_id,contact_id,channel_type)
+      VALUES ($1,$2,'website') RETURNING id`,[businessId,teamContact.rows[0].id])).rows[0].id;
+    const managerInvite=await request('/api/team',{method:'POST',body:{
+      name:'Team Manager',email:'manager@example.test',role:'manager',phone:'9876543210',
+      joining_date:'2026-01-15',monthly_salary:52000,monthly_incentive:3000,monthly_deductions:1000,
+    }});
+    assert.equal(managerInvite.status,201);
+    const managerInfo=await request('/auth/invite/lookup',{method:'POST',auth:null,body:{token:managerInvite.data.inviteToken}});
+    assert.equal(managerInfo.data.email,'manager@example.test');
+    const managerAccept=await request('/auth/invite',{method:'POST',auth:null,body:{token:managerInvite.data.inviteToken,password:'manager-pass-123'}});
+    assert.equal(managerAccept.status,200);
+    const managerToken=managerAccept.data.token;
+    const managerList=await request('/api/team?month=2026-12',{auth:managerToken});
+    const managerRow=managerList.data.find(member=>member.id===managerInvite.data.id);
+    assert.equal(managerRow.monthly_salary,undefined);
+    assert.equal(managerRow.payment_status,undefined);
+    assert.equal((await request('/api/team/payroll.csv?month=2026-12',{auth:managerToken})).status,403);
+    const ownerRow=(await request('/api/team?month=2026-12')).data.find(member=>member.id===userId);
+    assert.equal(ownerRow.role,'owner');
+    assert.equal((await request(`/api/team/${userId}`,{method:'PATCH',body:{monthly_salary:10000}})).status,200);
+    assert.equal(Number((await request('/api/team?month=2026-12')).data.find(member=>member.id===userId).monthly_salary),10000);
+    assert.equal((await request('/api/settings',{method:'PUT',body:{settings:{teams:{manager_can_view_payroll:true},integrations:{webhook_url:''}}}})).status,200);
+    assert.equal(Number((await request('/api/team?month=2026-12',{auth:managerToken})).data.find(member=>member.id===managerInvite.data.id).monthly_salary),52000);
+    assert.equal((await request('/api/team/payroll.csv?month=2026-12',{auth:managerToken})).status,200);
+    assert.equal((await request('/api/settings',{method:'PUT',body:{settings:{teams:{manager_can_view_payroll:false}}}})).status,200);
+    assert.equal((await request(`/api/team/${managerInvite.data.id}/payment`,{method:'PUT',auth:managerToken,body:{
+      month:'2026-12',status:'paid',payment_date:'2026-12-17',payment_mode:'upi',
+    }})).status,403);
+    const payment=await request(`/api/team/${managerInvite.data.id}/payment`,{method:'PUT',body:{
+      month:'2026-12',status:'paid',payment_date:'2026-12-17',payment_mode:'upi',notes:'December payroll',
+    }});
+    assert.equal(payment.status,200);
+    assert.equal((await request('/api/team?month=2026-12')).data.find(member=>member.id===managerInvite.data.id).payment_status,'paid');
+    assert.equal((await request('/api/team?month=2026-12',{auth:managerToken})).data.find(member=>member.id===managerInvite.data.id).payment_status,undefined);
+
+    const salesInvite=await request('/api/team',{method:'POST',body:{
+      name:'Assigned Sales',email:'sales@example.test',role:'sales_executive',monthly_salary:26000,
+    }});
+    assert.equal(salesInvite.status,201);
+    const salesAccept=await request('/auth/invite',{method:'POST',auth:null,body:{token:salesInvite.data.inviteToken,password:'sales-pass-123'}});
+    assert.equal(salesAccept.status,200);
+    const salesToken=salesAccept.data.token;
+    assert.equal((await request('/auth/login',{method:'POST',auth:null,body:{email:'sales@example.test',password:'sales-pass-123'}})).status,200);
+    assert.equal((await request('/api/team',{auth:salesToken})).status,403);
+    assert.equal((await request('/api/channels',{auth:salesToken})).status,403);
+    assert.equal((await request('/api/settings',{method:'PUT',auth:salesToken,body:{name:'Forbidden'}})).status,403);
+    assert.deepEqual((await request('/api/me',{auth:salesToken})).data.business.settings,{});
+    assert.equal((await request('/api/conversations',{auth:salesToken})).data.some(conv=>conv.id===teamConversation),false);
+    assert.equal((await request(`/api/conversations/${teamConversation}`,{auth:salesToken})).status,404);
+    assert.equal((await request(`/api/conversations/${teamConversation}`,{method:'PATCH',auth:salesToken,body:{assigned_to:salesInvite.data.id}})).status,403);
+    assert.equal((await request(`/api/conversations/${teamConversation}`,{method:'PATCH',body:{assigned_to:salesInvite.data.id}})).status,200);
+    assert.equal((await request('/api/conversations',{auth:salesToken})).data.some(conv=>conv.id===teamConversation),true);
+
+    assert.equal((await request('/api/settings',{method:'PUT',body:{name:'Wrong'},auth:managerToken})).status,403);
+    assert.equal((await request('/api/integrations/deliveries',{auth:salesToken})).status,403);
+    await request(`/api/team/${salesInvite.data.id}`,{method:'DELETE'});
+    assert.equal((await request('/api/me',{auth:salesToken})).status,401);
     const another=await request('/auth/signup',{method:'POST',body:{businessName:'Other',email:'other@example.test',password:'other-pass-123'}});
     assert.deepEqual((await request('/api/integrations/deliveries',{auth:another.data.token})).data,[]);
+    assert.equal((await request(`/api/conversations/${conversationId}/calls`,{auth:another.data.token})).status,404);
   });
   await t.test('webhook target policy rejects private and unsafe destinations',async()=>{
     const {webhookTarget,publicAddress}=await import('../src/services/webhook-http.js');
@@ -144,6 +255,125 @@ test('sales pilot reliability',async t => {
   await t.test('invalid settings and private webhook URLs cannot be saved',async()=>{
     assert.equal((await request('/api/settings',{method:'PUT',body:{settings:{ai:{max_ai_replies:-1}}}})).status,400);
     assert.equal((await request('/api/settings',{method:'PUT',body:{settings:{integrations:{webhook_url:'https://127.0.0.1/private'}}}})).status,400);
+  });
+  await t.test('AI intent signals create positive customers even when chat replies are paused',async()=>{
+    await pool.query("UPDATE intent_jobs SET status='done' WHERE status='pending'");
+    aiResponse={reply:'Pricing depends on your needs.',lead:{},tag:'warm',summary:'Price enquiry',owner_alert:'',
+      intent_signals:[{theme_id:'price-enquiry',confidence:94,reason:'Asked for the price.',score_keys:[]}]};
+    const price=await request('/api/test-chat',{method:'POST',body:{text:'What is the price?'}});
+    assert.equal(price.status,200);
+    assert.equal((await pool.query("SELECT count(*)::int n FROM intent_jobs WHERE status='pending'")).rows[0].n,1);
+    assert.equal(await intentJobs.processIntentJob(),true);
+    let priceEntry;
+    for(let i=0;i<30&&!priceEntry;i++) {
+      await new Promise(resolve=>setTimeout(resolve,25));
+      priceEntry=(await request('/api/positive-customers?theme=price-enquiry')).data[0];
+    }
+    assert.ok(priceEntry,'paused-chat price intent should persist asynchronously');
+    assert.equal(priceEntry.theme_name,'Price Enquiry');
+    assert.equal(priceEntry.trigger_message,'What is the price?');
+    assert.equal(priceEntry.confidence,94);
+
+    aiResponse={...aiResponse,intent_signals:[{theme_id:'call-requests',confidence:96,reason:'Asked for a call.',score_keys:[]}]};
+    const call=await request('/api/test-chat',{method:'POST',body:{text:'Please call me'}});
+    assert.equal(call.status,200);
+    assert.equal(await intentJobs.processIntentJob(),true);
+    let callEntry;
+    for(let i=0;i<30&&!callEntry;i++) {
+      await new Promise(resolve=>setTimeout(resolve,25));
+      callEntry=(await pool.query("SELECT * FROM positive_customer_signals WHERE business_id=$1 AND theme_id='call-requests' ORDER BY detected_at DESC LIMIT 1",[businessId])).rows[0];
+    }
+    assert.ok(callEntry,'paused-chat intent analysis should persist asynchronously');
+    assert.equal(callEntry.trigger_message,'Please call me');
+    assert.equal((await request('/api/positive-customers/count')).data.count,2);
+    const changed=await request(`/api/positive-customers/${callEntry.id}`,{method:'PATCH',body:{theme_id:'price-enquiry',status:'booked'}});
+    assert.equal(changed.status,200);
+    assert.equal(changed.data.theme_id,'price-enquiry');
+    assert.equal(changed.data.status,'booked');
+    assert.equal(changed.data.score,20);
+    assert.equal((await request('/api/positive-customers/count')).data.count,1);
+    aiResponse={...aiResponse,intent_signals:[{theme_id:'price-enquiry',confidence:91,reason:'Asked about price.',score_keys:[]}]};
+    const first=await agent.saveMessage(price.data.conv.id,'customer','What is the rate for this product?','rapid-intent-1');
+    const second=await agent.saveMessage(price.data.conv.id,'customer','Any discount available?','rapid-intent-2');
+    assert.ok(first?.id && second?.id);
+    assert.equal(await intentJobs.processIntentJob(),true);
+    assert.equal(await intentJobs.processIntentJob(),true);
+    const rapid=(await pool.query(`SELECT trigger_message FROM positive_customer_signals
+      WHERE trigger_message_id IN ($1,$2) ORDER BY trigger_message`,[first.id,second.id])).rows;
+    assert.deepEqual(rapid.map(row=>row.trigger_message),['Any discount available?','What is the rate for this product?']);
+    const scored=(await request('/api/positive-customers?theme=price-enquiry')).data.find(signal=>signal.id===priceEntry.id);
+    assert.equal(scored.total_score,20,'repeated price questions count once toward the customer score');
+    await request(`/api/conversations/${price.data.conv.id}`,{method:'PATCH',body:{ai_enabled:true}});
+  });
+  await t.test('call attempts are logged with caller and support outcomes and durations',async()=>{
+    const started=await request(`/api/conversations/${conversationId}/calls`,{method:'POST',body:{via:'phone'}});
+    assert.equal(started.status,201);
+    assert.equal(started.data.status,'initiated');
+    assert.equal(started.data.caller_name,'Pilot Builder');
+    assert.equal(started.data.phone,'9876543210');
+    assert.ok(started.data.started_at);
+    assert.equal((await request(`/api/calls/${started.data.id}`,{method:'PATCH',body:{status:'connected',duration_seconds:95}})).data.duration_seconds,95);
+    assert.equal((await request(`/api/calls/${started.data.id}`,{method:'PATCH',body:{status:'connected'}})).status,400);
+
+    const history=await request(`/api/conversations/${conversationId}/calls`);
+    assert.equal(history.status,200);
+    assert.equal(history.data[0].status,'connected');
+    assert.equal(history.data[0].caller_name,'Pilot Builder');
+    assert.equal(history.data[0].duration_seconds,95);
+  });
+  await t.test('owner-first click-to-call records signed provider outcomes',async()=>{
+    const {config}=await import('../src/config.js');
+    const {callbackUrl,twilioSignature}=await import('../src/services/calling.js');
+    const old={...config.calling,publicUrl:config.publicUrl};
+    const sid='CA'+'b'.repeat(32);
+    const secondSid='CA'+'d'.repeat(32);
+    config.calling.twilioAccountSid='AC'+'a'.repeat(32);
+    config.calling.twilioAuthToken='test-calling-secret';
+    config.calling.twilioFromNumber='+919999999999';
+    config.publicUrl='https://api.example.test';
+    let providerRequest;
+    let providerCalls=0;
+    const previousFetch=global.fetch;
+    global.fetch=async (url,options)=>{
+      if(String(url).startsWith('https://api.twilio.com/')) {
+        providerRequest={url:String(url),body:String(options.body)};
+        return new Response(JSON.stringify({sid:providerCalls++ === 0 ? sid : secondSid}),{status:201});
+      }
+      return previousFetch(url,options);
+    };
+    try {
+      const started=await request(`/api/conversations/${conversationId}/calls`,{method:'POST',body:{via:'auto'}});
+      assert.equal(started.status,201);
+      assert.equal(started.data.handoff,'provider');
+      assert.equal(started.data.via,'twilio');
+      assert.match(providerRequest.body,/To=%2B919876543210/);
+      assert.equal((await request(`/api/calls/${started.data.id}`,{method:'PATCH',body:{status:'connected',duration_seconds:1}})).status,404);
+      const path=`/webhooks/twilio/calls/${started.data.id}?leg=customer`;
+      const payload={CallSid:'CA'+'c'.repeat(32),ParentCallSid:sid,CallStatus:'completed',CallDuration:'42'};
+      const form=new URLSearchParams(payload);
+      const forged=await originalFetch(base+path,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded','X-Twilio-Signature':'invalid'},body:form});
+      assert.equal(forged.status,401);
+      const signed=await originalFetch(base+path,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded','X-Twilio-Signature':twilioSignature(callbackUrl(started.data.id,'customer'),payload)},body:form});
+      assert.equal(signed.status,200);
+      const history=await request(`/api/conversations/${conversationId}/calls`);
+      assert.equal(history.data[0].status,'connected');
+      assert.equal(history.data[0].duration_seconds,42);
+      assert.equal((await request(`/api/conversations/${conversationId}/calls?offset=1`)).data[0].status,'connected');
+      const missed=await request(`/api/conversations/${conversationId}/calls`,{method:'POST',body:{via:'auto'}});
+      assert.equal(missed.status,201);
+      const ownerPayload={CallSid:secondSid,CallStatus:'no-answer'};
+      const ownerForm=new URLSearchParams(ownerPayload);
+      const ownerResult=await originalFetch(base+`/webhooks/twilio/calls/${missed.data.id}?leg=owner`,{
+        method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded',
+          'X-Twilio-Signature':twilioSignature(callbackUrl(missed.data.id,'owner'),ownerPayload)},body:ownerForm,
+      });
+      assert.equal(ownerResult.status,200);
+      assert.equal((await request(`/api/conversations/${conversationId}/calls`)).data[0].status,'missed');
+    } finally {
+      Object.assign(config.calling,{twilioAccountSid:old.twilioAccountSid,twilioAuthToken:old.twilioAuthToken,twilioFromNumber:old.twilioFromNumber});
+      config.publicUrl=old.publicUrl;
+      global.fetch=previousFetch;
+    }
   });
   await t.test('website history uses server cursors; disconnect stops access and failed sends are stored',async()=>{
     const b=(await pool.query('SELECT widget_key FROM businesses WHERE id=$1',[businessId])).rows[0];
@@ -220,5 +450,64 @@ test('sales pilot reliability',async t => {
     assert.equal(resumed.data.version,loaded.version);
     await crm.processCrmDelivery(async()=>({status:200,leadId:'generic-record'}));
     assert.equal((await pool.query("SELECT status FROM crm_deliveries WHERE business_id=$1 AND connection_version=$2",[businessId,loaded.version])).rows[0].status,'delivered');
+  });
+  await t.test('catalog CSV, photo upload, and AI WhatsApp and Instagram delivery work together',async()=>{
+    const sent=[];
+    const priorFetch=global.fetch;
+    global.fetch=async (url,options) => {
+      const address=String(url);
+      if (address.startsWith('https://storage.example.test/storage/v1/object/')) {
+        return new Response('',{status:200});
+      }
+      if (address.startsWith('https://graph.facebook.com/')) {
+        sent.push(JSON.parse(options.body));
+        return new Response(JSON.stringify({messages:[{id:`meta-${sent.length}`}]}),{status:200,headers:{'Content-Type':'application/json'}});
+      }
+      return priorFetch(url,options);
+    };
+    try {
+      const imported=await request('/api/media/products/import',{method:'POST',body:{rows:[
+        {rowNumber:2,name:'Red Banarasi Silk Saree',category:'Silk',collection:'Wedding collection',price_min:4200,price_max:4800,description:'Red wedding saree',tags:['red','silk'],stock_status:'in_stock'},
+        {rowNumber:3,name:'Sold cotton saree',category:'Cotton',stock_status:'out_of_stock'},
+        {rowNumber:4,name:'',stock_status:'in_stock'},
+      ]}});
+      assert.equal(imported.status,200);
+      assert.deepEqual([imported.data.imported,imported.data.skipped],[2,1]);
+      const item=(await request('/api/media')).data.items.find(product=>product.name==='Red Banarasi Silk Saree');
+      assert.equal(item.collection,'Wedding collection');
+      const form=new FormData();
+      form.append('file',new Blob([Buffer.from([0xff,0xd8,0xff,0x00])],{type:'image/jpeg'}),'red-saree.jpg');
+      const upload=await originalFetch(`${base}/api/media/products/${item.id}/media`,{method:'POST',headers:{Authorization:`Bearer ${token}`},body:form});
+      assert.equal(upload.status,201);
+      const channel=(await pool.query(`INSERT INTO channels(business_id,type,status,phone_number_id,access_token)
+        VALUES ($1,'whatsapp','connected','test-phone-id','test-meta-token') RETURNING *`,[businessId])).rows[0];
+      aiResponse={reply:'Here is the Red Banarasi Silk Saree.',lead:{},tag:'warm',summary:'Interested in red silk saree',owner_alert:''};
+      const response=await agent.handleInbound({channel,externalId:'919876500001',name:'Saree Customer',phone:'9876500001',
+        text:'Show me red silk saree photos under 5000',externalMsgId:'catalog-e2e-1',awaitReply:true});
+      assert.ok(response.reply);
+      assert.deepEqual(sent.map(body=>body.type),['text','image']);
+      assert.equal(sent[1].image.link.includes(item.id),true);
+      const saved=(await pool.query("SELECT media FROM messages WHERE conversation_id=$1 AND sender='ai' ORDER BY created_at DESC LIMIT 1",[response.conv.id])).rows[0];
+      assert.equal(saved.media.length,1);
+      assert.equal(saved.media[0].item_name,'Red Banarasi Silk Saree');
+      aiResponse={reply:'The Sold cotton saree is available.',lead:{},tag:'warm',summary:'Asked about sold item',owner_alert:''};
+      const sold=await agent.handleInbound({channel,externalId:'919876500002',name:'Another Customer',phone:'9876500002',
+        text:'Show me the Sold cotton saree photo',externalMsgId:'catalog-e2e-2',awaitReply:true});
+      assert.match(sold.reply,/out of stock/i);
+      assert.deepEqual(sent.map(body=>body.type),['text','image','text']);
+      const instagram=(await pool.query(`INSERT INTO channels(business_id,type,status,page_id,access_token)
+        VALUES ($1,'instagram','connected','test-page-id','test-page-token') RETURNING *`,[businessId])).rows[0];
+      aiResponse={reply:'Here is the Red Banarasi Silk Saree.',lead:{},tag:'warm',summary:'Asked for product photo',owner_alert:''};
+      const instagramReply=await agent.handleInbound({channel:instagram,externalId:'ig-catalog-customer',name:'IG Customer',
+        text:'Show red silk saree photo',externalMsgId:'catalog-e2e-3',awaitReply:true});
+      assert.ok(instagramReply.reply);
+      assert.equal(sent.at(-2).message.text,'Here is the Red Banarasi Silk Saree.');
+      assert.equal(sent.at(-1).message.attachment.type,'image');
+      const repeated=await request('/api/media/products/import',{method:'POST',body:{rows:[
+        {name:'Red Banarasi Silk Saree',category:'Silk',collection:'Festive',price_min:4200,price_max:4800,description:'Red wedding saree',tags:['red','silk'],stock_status:'in_stock'},
+      ]}});
+      assert.equal(repeated.data.updated,1);
+      assert.equal((await request('/api/media')).data.items.find(product=>product.id===item.id).media.length,1);
+    } finally { global.fetch=priorFetch; }
   });
 });

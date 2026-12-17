@@ -1,7 +1,8 @@
 import { Router } from '../middleware/router.js';
-import { one, many, q } from '../db.js';
+import { one, many, q, withTransaction } from '../db.js';
+import { createHash, randomBytes } from 'node:crypto';
 import { config } from '../config.js';
-import { requireAuth, requireOwner } from './auth.js';
+import { requireAuth, requireOwner, requireOwnerOrManager } from './auth.js';
 import * as meta from '../services/meta.js';
 import { subscribe } from '../services/events.js';
 import { saveMessage, deliver, handleInbound } from '../services/agent.js';
@@ -10,27 +11,45 @@ import { settingsOf, merge } from '../settings.js';
 import { fieldsFor, presetKey } from '../fields.js';
 import bcrypt from 'bcryptjs';
 import { logAudit } from '../services/audit.js';
+import { normalizeIndianPhone, normalizeImportStatus, normalizeImportChannel } from '../lead-import.js';
 
 import { integrations } from './integrations.js';
 import { loadConnection,connectionTarget } from '../services/connectors.js';
 import { enqueueCrmSync } from '../services/crm.js';
 import { webhookTarget } from '../services/webhook-http.js';
-import { settingsSchema } from '../middleware/validator.js';
+import {
+  settingsSchema, createTeamMemberSchema, updateTeamMemberSchema, teamMonthSchema,
+  salaryPaymentSchema, validate,
+} from '../middleware/validator.js';
+import media from './media.js';
+import { callingReady, e164, placeOwnerFirstCall } from '../services/calling.js';
 
 const r = Router();
 r.use(requireAuth);
-r.use('/integrations',integrations);
+r.use('/integrations', requireOwnerOrManager, integrations);
+r.use('/media', requireOwnerOrManager, media);
+
+const assignedOnly = req => ['sales_executive','support'].includes(req.user.role);
+const inviteHash = token => createHash('sha256').update(token).digest('hex');
+const conversationScope = req => assignedOnly(req) ? ' AND c.assigned_to=$3' : '';
+const scopedConversation = (req, id) => one(
+  `SELECT c.id FROM conversations c WHERE c.id=$1 AND c.business_id=$2${conversationScope(req)}`,
+  assignedOnly(req) ? [id, req.businessId, req.user.uid] : [id, req.businessId],
+);
 
 const CONV_SELECT = `
   SELECT c.id, c.channel_type, c.ai_enabled, c.tag, c.summary, c.lead_fields, c.owner_alert, c.ad_source,
+         c.assigned_to, assigned.name AS assigned_name,
          c.unread, c.last_message_at, c.created_at, c.crm_state,
          ct.name, ct.phone, (ct.external_id LIKE 'sample-%' OR ct.external_id LIKE 'test-%') AS is_test,
          (SELECT body FROM messages m WHERE m.conversation_id = c.id ORDER BY created_at DESC LIMIT 1) AS last_body,
          (SELECT sender FROM messages m WHERE m.conversation_id = c.id ORDER BY created_at DESC LIMIT 1) AS last_sender
-  FROM conversations c JOIN contacts ct ON ct.id = c.contact_id`;
+  FROM conversations c JOIN contacts ct ON ct.id = c.contact_id
+  LEFT JOIN users assigned ON assigned.id=c.assigned_to AND assigned.business_id=c.business_id`;
 
 // ---------- Live updates (Server-Sent Events) ----------
 r.get('/events', (req, res) => {
+  if (assignedOnly(req)) return res.sendStatus(403);
   res.set({ 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
   res.flushHeaders();
   res.write('event: ready\ndata: {}\n\n');
@@ -48,14 +67,25 @@ r.get('/me', async (req, res) => {
   business.lead_fields = fieldsFor(business).map(([key, label]) => ({ key, label }));
   business.preset = presetKey(business.industry);
   const user = await one(`SELECT id, name, email, role FROM users WHERE id = $1`, [req.user.uid]);
+  const memberId = assignedOnly(req) ? req.user.uid : null;
   const usage = await one(`SELECT count(*)::int AS conversations,
-      (SELECT count(*)::int FROM messages m JOIN conversations c2 ON c2.id = m.conversation_id WHERE c2.business_id = $1 AND m.sender = 'ai' AND m.created_at > date_trunc('month', now())) AS ai_messages
-    FROM conversations WHERE business_id = $1 AND created_at > date_trunc('month', now())`, [req.businessId]);
+      (SELECT count(*)::int FROM messages m JOIN conversations c2 ON c2.id = m.conversation_id
+        WHERE c2.business_id=$1 AND ($2::uuid IS NULL OR c2.assigned_to=$2) AND m.sender='ai'
+          AND m.created_at > date_trunc('month', now())) AS ai_messages
+    FROM conversations c WHERE c.business_id=$1 AND ($2::uuid IS NULL OR c.assigned_to=$2)
+      AND c.created_at > date_trunc('month', now())`, [req.businessId,memberId]);
   const knowledge = await one('SELECT length(trim(content))>0 AS ready FROM knowledge_base WHERE business_id=$1',[req.businessId]);
   const customerChannel = await one("SELECT 1 FROM channels WHERE business_id=$1 AND status='connected' AND type<>'website'",[req.businessId]);
   const crmConnection=await loadConnection(req.businessId);
   const setup = { knowledge: !!knowledge?.ready, ai: !!(config.gemini.apiKey || config.anthropic.apiKey), channel: !!customerChannel, crm: crmConnection.config.enabled && !!connectionTarget(crmConnection.config) };
-  if (req.user.role!=='owner') business.settings.integrations={crm:business.settings.integrations.crm};
+  if (assignedOnly(req)) {
+    business.settings = {};
+    delete business.widget_key;
+    delete business.owner_email;
+    delete business.owner_phone;
+  } else if (req.user.role!=='owner') {
+    business.settings.integrations={crm:business.settings.integrations.crm};
+  }
   res.json({ business, user, usage, setup, ai: { configured: !!(config.gemini.apiKey || config.anthropic.apiKey) }, meta: { appId: config.meta.appId, waConfigId: config.meta.waConfigId, graphVersion: config.meta.graph.split('/').pop() }, publicUrl: config.publicUrl });
 });
 
@@ -84,85 +114,354 @@ r.put('/settings', requireOwner, async (req, res) => {
 });
 
 // ---------- Team ----------
-r.get('/team', async (req, res) => {
-  res.json(await many(`SELECT id, name, email, role, created_at FROM users WHERE business_id = $1 ORDER BY created_at`, [req.businessId]));
+const teamSelect = `SELECT u.id,u.name,u.email,
+    CASE WHEN u.role='owner' THEN COALESCE(NULLIF(b.owner_phone,''),u.phone,'') ELSE COALESCE(u.phone,'') END AS phone,
+    u.role,u.account_status,u.invite_accepted,
+    to_char(u.joining_date,'YYYY-MM-DD') AS joining_date,u.created_at,
+    u.monthly_salary,u.monthly_incentive,u.monthly_deductions,
+    COALESCE(p.status,'pending') AS payment_status,
+    to_char(p.payment_date,'YYYY-MM-DD') AS payment_date,COALESCE(p.payment_mode,'') AS payment_mode,
+    COALESCE(p.notes,'') AS payment_notes,
+    (SELECT count(*)::int FROM conversations c WHERE c.business_id=u.business_id AND c.assigned_to=u.id) AS leads_assigned,
+    (SELECT count(*)::int FROM conversations c WHERE c.business_id=u.business_id AND c.assigned_to=u.id
+      AND c.crm_state->>'stage' IN ('booked','converted')) AS leads_converted,
+    (SELECT count(*)::int FROM call_logs l WHERE l.business_id=u.business_id AND l.initiated_by=u.id) AS calls_made
+  FROM users u JOIN businesses b ON b.id=u.business_id
+  LEFT JOIN salary_payments p ON p.business_id=u.business_id AND p.user_id=u.id AND p.pay_month=$2
+  WHERE u.business_id=$1 ORDER BY CASE u.role WHEN 'owner' THEN 0 WHEN 'manager' THEN 1 ELSE 2 END,u.created_at`;
+
+const payMonth = month => `${month}-01`;
+const canViewPayroll = async req => {
+  if (req.user.role === 'owner') return true;
+  if (req.user.role !== 'manager') return false;
+  const business = await one('SELECT settings FROM businesses WHERE id=$1', [req.businessId]);
+  return settingsOf(business).teams.manager_can_view_payroll;
+};
+const payrollFields = ['monthly_salary','monthly_incentive','monthly_deductions',
+  'payment_status','payment_date','payment_mode','payment_notes'];
+
+r.get('/team', requireOwnerOrManager, validate(teamMonthSchema), async (req, res) => {
+  const month = req.query.month || new Date().toISOString().slice(0, 7);
+  const rows = await many(teamSelect, [req.businessId, payMonth(month)]);
+  if (!await canViewPayroll(req)) for (const row of rows) for (const key of payrollFields) delete row[key];
+  res.json(rows);
 });
-r.post('/team', async (req, res) => {
-  if (req.user.role !== 'owner') return res.status(403).json({ error: 'Only the owner can add team members' });
-  const { name, email, role = 'staff', password } = req.body || {};
-  if (!email || !password || password.length < 6) return res.status(400).json({ error: 'Email and a password of 6+ characters are required' });
-  if (await one(`SELECT 1 FROM users WHERE lower(email) = lower($1)`, [email])) return res.status(409).json({ error: 'This email is already registered' });
-  const u = await one(`INSERT INTO users (business_id, name, email, password_hash, role) VALUES ($1,$2,$3,$4,$5) RETURNING id, name, email, role, created_at`,
-    [req.businessId, name || email, email, await bcrypt.hash(password, 10), role === 'owner' ? 'owner' : 'staff']);
-  res.json(u);
+
+r.get('/team/payroll.csv', requireOwnerOrManager, validate(teamMonthSchema), async (req, res) => {
+  if (!await canViewPayroll(req)) return res.sendStatus(403);
+  const month = req.query.month || new Date().toISOString().slice(0, 7);
+  const rows = await many(teamSelect, [req.businessId, payMonth(month)]);
+  const cols = ['name','email','phone','role','account_status','month','monthly_salary','monthly_incentive','monthly_deductions','total_cost','payment_status','payment_date','payment_mode','payment_notes'];
+  const esc = value => {
+    let text = String(value ?? '');
+    if (/^[=+@\\-\\t\\r]/.test(text)) text = "'" + text;
+    return `"${text.replace(/"/g, '""')}"`;
+  };
+  const csv = '﻿' + [cols.join(','), ...rows.map(member => cols.map(key => esc(
+    key === 'month' ? month : key === 'total_cost'
+      ? Number(member.monthly_salary) + Number(member.monthly_incentive) - Number(member.monthly_deductions)
+      : member[key],
+  )).join(','))].join('\n');
+  res.set({ 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="team-payroll-${month}.csv"` }).send(csv);
 });
-r.delete('/team/:id', async (req, res) => {
-  if (req.user.role !== 'owner') return res.status(403).json({ error: 'Only the owner can remove team members' });
-  if (req.params.id === req.user.uid) return res.status(400).json({ error: 'You cannot remove yourself' });
-  await q(`DELETE FROM users WHERE id = $1 AND business_id = $2`, [req.params.id, req.businessId]);
+
+r.post('/team', requireOwner, validate(createTeamMemberSchema), async (req, res) => {
+  const { name, email, phone, role, joining_date, monthly_salary, monthly_incentive, monthly_deductions } = req.body;
+  if (await one(`SELECT 1 FROM users WHERE lower(email)=lower($1)`, [email])) {
+    return res.status(409).json({ error: 'This email is already registered' });
+  }
+  const inviteToken = randomBytes(32).toString('base64url');
+  const passwordHash = await bcrypt.hash(randomBytes(32).toString('hex'), 10);
+  const member = await one(`INSERT INTO users
+      (business_id,name,email,password_hash,role,phone,joining_date,account_status,
+         monthly_salary,monthly_incentive,monthly_deductions,invite_token_hash,invite_expires_at,invite_accepted)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,'pending',$8,$9,$10,$11,now()+interval '7 days',false)
+    RETURNING id,name,email,phone,role,account_status,to_char(joining_date,'YYYY-MM-DD') AS joining_date,
+      monthly_salary,monthly_incentive,monthly_deductions,invite_expires_at`,
+  [req.businessId,name,email,passwordHash,role,phone,joining_date || null,monthly_salary,monthly_incentive,monthly_deductions,inviteHash(inviteToken)]);
+  logAudit(req, { action: 'invite_team_member', entityType: 'team_member', entityId: member.id, details: { role } });
+  res.status(201).json({ ...member, inviteToken });
+});
+
+r.post('/team/:id/invite', requireOwner, async (req, res) => {
+  const inviteToken = randomBytes(32).toString('base64url');
+  const member = await one(`UPDATE users SET account_status='pending',invite_token_hash=$3,
+      invite_expires_at=now()+interval '7 days',token_version=token_version+1
+    WHERE id=$1 AND business_id=$2
+      AND (account_status='pending' OR (account_status='inactive' AND invite_accepted=false))
+    RETURNING id,name,email,role,account_status,invite_expires_at`,
+  [req.params.id,req.businessId,inviteHash(inviteToken)]);
+  if (!member) return res.status(404).json({ error: 'Pending team member not found' });
+  res.json({ ...member, inviteToken });
+});
+
+r.patch('/team/:id', requireOwner, validate(updateTeamMemberSchema), async (req, res) => {
+  const { id } = req.params;
+  const changes = req.body;
+  const current = await one(`SELECT id,role,account_status,invite_accepted,monthly_salary,monthly_incentive,monthly_deductions
+    FROM users WHERE id=$1 AND business_id=$2`, [id,req.businessId]);
+  if (!current) return res.sendStatus(404);
+  if (current.role === 'owner' && (changes.role || changes.account_status)) {
+    return res.status(400).json({ error: 'The owner role and account cannot be changed here.' });
+  }
+  if (!current.invite_accepted && changes.account_status === 'active') {
+    return res.status(400).json({ error: 'This member must accept an invitation before activation.' });
+  }
+  if (id === req.user.uid && changes.account_status === 'inactive') {
+    return res.status(400).json({ error: 'You cannot deactivate your own account.' });
+  }
+  const salary = changes.monthly_salary ?? Number(current.monthly_salary);
+  const incentive = changes.monthly_incentive ?? Number(current.monthly_incentive);
+  const deductions = changes.monthly_deductions ?? Number(current.monthly_deductions);
+  if (salary + incentive < deductions) return res.status(400).json({ error: 'Deductions cannot exceed salary plus incentives.' });
+  const columns = {
+    name: 'name', email: 'email', phone: 'phone', role: 'role', joining_date: 'joining_date',
+    account_status: 'account_status', monthly_salary: 'monthly_salary',
+    monthly_incentive: 'monthly_incentive', monthly_deductions: 'monthly_deductions',
+  };
+  const values = [id,req.businessId];
+  const updates = [];
+  for (const [key,column] of Object.entries(columns)) {
+    if (changes[key] === undefined) continue;
+    if (key === 'email' && await one('SELECT 1 FROM users WHERE lower(email)=lower($1) AND id<>$2',[changes.email,id])) {
+      return res.status(409).json({ error: 'This email is already registered' });
+    }
+    values.push(changes[key]);
+    updates.push(`${column}=$${values.length}`);
+  }
+  if (changes.role || changes.account_status) updates.push('token_version=token_version+1');
+  if (changes.account_status === 'inactive') updates.push('invite_token_hash=NULL,invite_expires_at=NULL');
+  const member = await one(`UPDATE users SET ${updates.join(',')}
+    WHERE id=$1 AND business_id=$2
+    RETURNING id,name,email,phone,role,account_status,invite_accepted,to_char(joining_date,'YYYY-MM-DD') AS joining_date,
+      monthly_salary,monthly_incentive,monthly_deductions`, values);
+  if (current.role === 'owner' && ['name','email','phone'].some(key => changes[key] !== undefined)) {
+    await q(`UPDATE businesses SET owner_name=COALESCE($2,owner_name),
+      owner_email=COALESCE($3,owner_email), owner_phone=COALESCE($4,owner_phone)
+      WHERE id=$1`, [req.businessId, changes.name ?? null, changes.email ?? null, changes.phone ?? null]);
+  }
+  logAudit(req, { action: 'update_team_member', entityType: 'team_member', entityId: id, details: { fields: Object.keys(changes) } });
+  res.json(member);
+});
+
+r.put('/team/:id/payment', requireOwner, validate(salaryPaymentSchema), async (req, res) => {
+  const { month, status, payment_date, payment_mode, notes } = req.body;
+  const member = await one('SELECT id FROM users WHERE id=$1 AND business_id=$2',[req.params.id,req.businessId]);
+  if (!member) return res.sendStatus(404);
+  const payment = await one(`INSERT INTO salary_payments
+      (business_id,user_id,pay_month,status,payment_date,payment_mode,notes,updated_by)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+    ON CONFLICT (business_id,user_id,pay_month) DO UPDATE SET status=EXCLUDED.status,
+      payment_date=EXCLUDED.payment_date,payment_mode=EXCLUDED.payment_mode,notes=EXCLUDED.notes,
+      updated_by=EXCLUDED.updated_by,updated_at=now()
+    RETURNING id,user_id,to_char(pay_month,'YYYY-MM') AS month,status,to_char(payment_date,'YYYY-MM-DD') AS payment_date,
+      payment_mode,notes,updated_at`,
+  [req.businessId,req.params.id,payMonth(month),status,status === 'paid' ? payment_date : null,payment_mode,notes,req.user.uid]);
+  logAudit(req, { action: 'update_salary_payment', entityType: 'salary_payment', entityId: payment.id, details: { month, status, payment_mode } });
+  res.json(payment);
+});
+
+r.delete('/team/:id', requireOwner, async (req, res) => {
+  if (req.params.id === req.user.uid) return res.status(400).json({ error: 'You cannot deactivate your own account.' });
+  const member = await one(`UPDATE users SET account_status='inactive',token_version=token_version+1,
+      invite_token_hash=NULL,invite_expires_at=NULL
+    WHERE id=$1 AND business_id=$2 AND role<>'owner'
+    RETURNING id`, [req.params.id,req.businessId]);
+  if (!member) return res.sendStatus(404);
+  logAudit(req, { action: 'deactivate_team_member', entityType: 'team_member', entityId: member.id });
   res.sendStatus(204);
 });
 
 // ---------- Export ----------
-r.get('/export.csv', async (req, res) => {
+r.get('/export.csv', requireOwnerOrManager, async (req, res) => {
   const biz = await one(`SELECT industry FROM businesses WHERE id = $1`, [req.businessId]);
-  const keys = fieldsFor(biz).map(f => f[0]);
+  const standardFields = ['looking_for', 'budget', 'preferred_area'];
+  const extraFields = [...new Set(fieldsFor(biz).map(f => f[0]))].filter(key => !standardFields.includes(key));
   const raw = await many(`
     SELECT ct.name, ct.phone, c.channel_type, c.tag, c.lead_fields, c.summary, c.created_at, c.last_message_at
     FROM conversations c JOIN contacts ct ON ct.id = c.contact_id WHERE c.business_id = $1 ORDER BY c.created_at DESC`, [req.businessId]);
-  const rows = raw.map(r => ({ ...r, ...Object.fromEntries(keys.map(k => [k, r.lead_fields?.[k]])) }));
-  const cols = ['name', 'phone', 'channel_type', 'tag', ...keys, 'summary', 'created_at', 'last_message_at'];
+  const rows = raw.map(r => ({
+    name: r.name, phone: r.phone, status: r.tag, channel: r.channel_type,
+    ...Object.fromEntries([...standardFields, ...extraFields].map(key => [key, r.lead_fields?.[key]])),
+    notes: r.lead_fields?.notes || r.summary,
+  }));
+  const cols = ['name', 'phone', 'status', 'channel', ...standardFields, 'notes', ...extraFields];
   const esc = v => { let text = String(v ?? ''); if (/^[=+@\-\t\r]/.test(text)) text = "'" + text; return `"${text.replace(/"/g, '""')}"`; };
   const csv = '﻿' + [cols.join(','), ...rows.map(r => cols.map(c => esc(r[c] instanceof Date ? r[c].toISOString() : r[c])).join(','))].join('\n');
   res.set({ 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="leads.csv"' }).send(csv);
 });
 
+// ---------- Import ----------
+r.post('/leads/import', requireOwnerOrManager, async (req, res) => {
+  const { rows, duplicateMode = 'skip' } = req.body || {};
+  if (!Array.isArray(rows) || !rows.length) return res.status(400).json({ error: 'Choose a CSV with at least one data row.' });
+  if (rows.length > 5000) return res.status(400).json({ error: 'A single import is limited to 5,000 rows.' });
+  if (!['skip', 'update'].includes(duplicateMode)) return res.status(400).json({ error: 'Choose whether duplicate leads should be skipped or updated.' });
+
+  const prepared = rows.map((row, index) => {
+    const source = row && typeof row === 'object' && !Array.isArray(row) ? row : {};
+    const phone = normalizeIndianPhone(source.phone);
+    const status = normalizeImportStatus(source.status);
+    const rawPhone = String(source.phone ?? '').trim();
+    const name = String(source.name ?? '').trim().slice(0, 500);
+    const notes = String(source.notes ?? '').trim().slice(0, 5000);
+    const channel = normalizeImportChannel(source.channel);
+    const leadFields = {};
+    const errors = [];
+    if (!phone) errors.push('Phone must be a valid 10-digit Indian number.');
+    if (!status) errors.push('Status must be New, Hot, Warm, or Junk.');
+    if (source.leadFields != null && (typeof source.leadFields !== 'object' || Array.isArray(source.leadFields))) {
+      errors.push('Lead details are invalid.');
+    } else {
+      for (const [key, value] of Object.entries(source.leadFields || {})) {
+        if (!/^[a-z][a-z0-9_]{0,49}$/i.test(key)) {
+          errors.push('A mapped lead field has an invalid name.');
+          break;
+        }
+        if (value == null || String(value).trim() === '') continue;
+        leadFields[key] = String(value).trim().slice(0, 2000);
+      }
+    }
+    if (notes) leadFields.notes = notes;
+    return {
+      rowNumber: Number.isSafeInteger(source.rowNumber) && source.rowNumber > 0 ? source.rowNumber : index + 2,
+      rawPhone, phone, name, status, channel, notes, leadFields, errors,
+    };
+  });
+
+  const summary = await withTransaction(async db => {
+    await db.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`lead-import:${req.businessId}`]);
+    const existingRows = await db.query(`
+      SELECT ct.id AS contact_id, ct.phone, c.id AS conversation_id
+      FROM contacts ct
+      LEFT JOIN conversations c ON c.contact_id = ct.id AND c.business_id = ct.business_id
+      WHERE ct.business_id = $1 AND ct.phone IS NOT NULL
+      ORDER BY ct.created_at DESC`, [req.businessId]);
+    const existingByPhone = new Map();
+    for (const lead of existingRows.rows) {
+      const phone = normalizeIndianPhone(lead.phone);
+      if (phone && !existingByPhone.has(phone)) {
+        existingByPhone.set(phone, { contactId: lead.contact_id, conversationId: lead.conversation_id });
+      }
+    }
+
+    const result = { imported: 0, updated: 0, skipped: 0, errors: [] };
+    for (const row of prepared) {
+      if (row.errors.length) {
+        result.skipped++;
+        result.errors.push({ rowNumber: row.rowNumber, phone: row.rawPhone, reason: row.errors.join(' ') });
+        continue;
+      }
+      const existing = existingByPhone.get(row.phone);
+      if (existing && duplicateMode === 'skip') {
+        result.skipped++;
+        result.errors.push({ rowNumber: row.rowNumber, phone: row.rawPhone, reason: 'A lead with this phone number already exists.' });
+        continue;
+      }
+
+      if (existing) {
+        await db.query(
+          `UPDATE contacts SET name = COALESCE(NULLIF($2, ''), name), phone = $3, channel_type = $4
+           WHERE id = $1 AND business_id = $5`,
+          [existing.contactId, row.name, row.phone, row.channel, req.businessId]);
+        if (existing.conversationId) {
+          await db.query(
+            `UPDATE conversations SET channel_type = $2, tag = $3,
+               lead_fields = lead_fields || $4::jsonb,
+               summary = CASE WHEN $5 = '' THEN summary ELSE $5 END
+             WHERE id = $1 AND business_id = $6`,
+            [existing.conversationId, row.channel, row.status, JSON.stringify(row.leadFields), row.notes, req.businessId]);
+        } else {
+          const conversation = await db.query(
+            `INSERT INTO conversations (business_id, contact_id, channel_type, tag, summary, lead_fields, ai_enabled, unread)
+             VALUES ($1, $2, $3, $4, $5, $6::jsonb, false, false) RETURNING id`,
+            [req.businessId, existing.contactId, row.channel, row.status, row.notes, JSON.stringify(row.leadFields)]);
+          existing.conversationId = conversation.rows[0].id;
+        }
+        result.updated++;
+      } else {
+        const contact = await db.query(
+          `INSERT INTO contacts (business_id, channel_type, external_id, name, phone)
+           VALUES ($1, $2, $3, NULLIF($4, ''), $5) RETURNING id`,
+          [req.businessId, row.channel, `import-${row.phone}`, row.name, row.phone]);
+        const conversation = await db.query(
+          `INSERT INTO conversations (business_id, contact_id, channel_type, tag, summary, lead_fields, ai_enabled, unread)
+           VALUES ($1, $2, $3, $4, $5, $6::jsonb, false, false) RETURNING id`,
+          [req.businessId, contact.rows[0].id, row.channel, row.status, row.notes, JSON.stringify(row.leadFields)]);
+        existingByPhone.set(row.phone, { contactId: contact.rows[0].id, conversationId: conversation.rows[0].id });
+        result.imported++;
+      }
+    }
+    return result;
+  });
+
+  await logAudit(req, {
+    action: 'import_leads',
+    entityType: 'lead',
+    details: { imported: summary.imported, updated: summary.updated, skipped: summary.skipped },
+  });
+  publish(req.businessId, 'conversation', { imported: true });
+  res.json(summary);
+});
+
 // ---------- Dashboard numbers ----------
 r.get('/stats', async (req, res) => {
   const b = req.businessId;
+  const memberId = assignedOnly(req) ? req.user.uid : null;
   const totals = await one(`
-    SELECT count(*) FILTER (WHERE created_at > now() - interval '1 day')::int AS today,
-           count(*) FILTER (WHERE tag = 'hot')::int AS hot,
-           count(*) FILTER (WHERE tag IN ('hot','warm'))::int AS qualified,
+    SELECT count(*) FILTER (WHERE c.created_at > now() - interval '1 day')::int AS today,
+           count(*) FILTER (WHERE c.tag = 'hot')::int AS hot,
+           count(*) FILTER (WHERE c.tag IN ('hot','warm'))::int AS qualified,
            count(*)::int AS total,
-           count(*) FILTER (WHERE EXISTS (SELECT 1 FROM messages m WHERE m.conversation_id=conversations.id AND m.sender='ai' AND m.status IN ('sent','delivered','read','available')))::int AS ai_handled,
-           count(*) FILTER (WHERE lead_fields ? 'visit')::int AS visits
-    FROM conversations WHERE business_id = $1`, [b]);
+           count(*) FILTER (WHERE EXISTS (SELECT 1 FROM messages m WHERE m.conversation_id=c.id AND m.sender='ai' AND m.status IN ('sent','delivered','read','available')))::int AS ai_handled,
+           count(*) FILTER (WHERE c.lead_fields ? 'visit')::int AS visits
+    FROM conversations c WHERE c.business_id = $1 AND ($2::uuid IS NULL OR c.assigned_to=$2)`, [b,memberId]);
   const byDay = await many(`
     SELECT to_char(d::date, 'YYYY-MM-DD') AS day, coalesce(c.channel_type, '') AS channel, count(c.id)::int AS n
     FROM generate_series(current_date - 6, current_date, interval '1 day') d
     LEFT JOIN conversations c ON c.business_id = $1 AND c.created_at::date = d::date
-    GROUP BY 1, 2 ORDER BY 1`, [b]);
+      AND ($2::uuid IS NULL OR c.assigned_to=$2)
+    GROUP BY 1, 2 ORDER BY 1`, [b,memberId]);
   const reply = await one(`
     SELECT round(avg(extract(epoch FROM a.created_at - cm.created_at)))::int AS secs
     FROM messages cm
     JOIN LATERAL (SELECT created_at FROM messages x WHERE x.conversation_id = cm.conversation_id AND x.sender = 'ai' AND x.created_at > cm.created_at ORDER BY created_at LIMIT 1) a ON true
     JOIN conversations c ON c.id = cm.conversation_id
-    WHERE c.business_id = $1 AND cm.sender = 'customer' AND cm.created_at > now() - interval '7 days'`, [b]);
+    WHERE c.business_id = $1 AND ($2::uuid IS NULL OR c.assigned_to=$2)
+      AND cm.sender = 'customer' AND cm.created_at > now() - interval '7 days'`, [b,memberId]);
   res.json({ ...totals, avgReplySecs: reply?.secs ?? null, byDay });
 });
 
 // ---------- Conversations ----------
 r.get('/conversations', async (req, res) => {
   const { tag } = req.query;
-  const rows = await many(`${CONV_SELECT} WHERE c.business_id = $1 ${tag && tag !== 'all' ? 'AND c.tag = $2' : ''} ORDER BY c.last_message_at DESC LIMIT 200`,
-    tag && tag !== 'all' ? [req.businessId, tag] : [req.businessId]);
+  const values = [req.businessId];
+  const filters = ['c.business_id=$1'];
+  if (assignedOnly(req)) { values.push(req.user.uid); filters.push(`c.assigned_to=$${values.length}`); }
+  if (tag && tag !== 'all') { values.push(tag); filters.push(`c.tag=$${values.length}`); }
+  const rows = await many(`${CONV_SELECT} WHERE ${filters.join(' AND ')} ORDER BY c.last_message_at DESC LIMIT 1000`, values);
   res.json(rows);
 });
 
 r.get('/conversations/:id', async (req, res) => {
-  const conv = await one(`${CONV_SELECT} WHERE c.id = $1 AND c.business_id = $2`, [req.params.id, req.businessId]);
+  const conv = await one(`${CONV_SELECT} WHERE c.id = $1 AND c.business_id = $2${conversationScope(req)}`,
+    assignedOnly(req) ? [req.params.id,req.businessId,req.user.uid] : [req.params.id,req.businessId]);
   if (!conv) return res.sendStatus(404);
-  const messages = await many(`SELECT id, sender, body, status, error, created_at FROM messages WHERE conversation_id = $1 ORDER BY created_at`, [conv.id]);
+  const messages = await many(`SELECT id, sender, body, status, error, media, created_at FROM messages WHERE conversation_id = $1 ORDER BY created_at`, [conv.id]);
   await q(`UPDATE conversations SET unread = false WHERE id = $1`, [conv.id]);
   res.json({ ...conv, messages });
 });
 
-import { validate, updateConversationSchema, sendMessageSchema } from '../middleware/validator.js';
+import {
+  updateConversationSchema, sendMessageSchema, updatePositiveCustomerSchema,
+  callLogsSchema, createCallLogSchema, updateCallLogSchema,
+} from '../middleware/validator.js';
 
 /** Owner types a reply (AI is paused for this chat). */
 r.post('/conversations/:id/messages', validate(sendMessageSchema), async (req, res) => {
-  const conv = await one(`SELECT c.*, ct.external_id FROM conversations c JOIN contacts ct ON ct.id = c.contact_id WHERE c.id = $1 AND c.business_id = $2`, [req.params.id, req.businessId]);
+  const conv = await one(`SELECT c.*, ct.external_id FROM conversations c JOIN contacts ct ON ct.id = c.contact_id
+    WHERE c.id = $1 AND c.business_id = $2${conversationScope(req)}`,
+  assignedOnly(req) ? [req.params.id,req.businessId,req.user.uid] : [req.params.id,req.businessId]);
   if (!conv) return res.sendStatus(404);
   const text = String(req.body?.text || '').trim();
   if (!text) return res.status(400).json({ error: 'Message is empty' });
@@ -180,8 +479,80 @@ r.post('/conversations/:id/messages', validate(sendMessageSchema), async (req, r
   res.json(msg);
 });
 
+r.get('/conversations/:id/calls', validate(callLogsSchema), async (req, res) => {
+  const conversation = await scopedConversation(req, req.params.id);
+  if (!conversation) return res.sendStatus(404);
+  const rows = await many(`SELECT l.id, l.conversation_id, l.phone, l.via, l.status, l.duration_seconds,
+      l.started_at, l.ended_at, l.caller_name, l.initiated_by
+    FROM call_logs l
+    WHERE l.business_id=$1 AND l.conversation_id=$2
+    ORDER BY l.started_at DESC, l.id DESC LIMIT 50 OFFSET $3`, [req.businessId, conversation.id, req.query.offset]);
+  res.json(rows);
+});
+
+r.post('/conversations/:id/calls', validate(createCallLogSchema), async (req, res) => {
+  const conversation = await one(`SELECT c.id, ct.phone FROM conversations c
+    JOIN contacts ct ON ct.id=c.contact_id WHERE c.id=$1 AND c.business_id=$2${conversationScope(req)}`,
+  assignedOnly(req) ? [req.params.id,req.businessId,req.user.uid] : [req.params.id,req.businessId]);
+  if (!conversation) return res.sendStatus(404);
+  const digits = String(conversation.phone || '').replace(/\D/g, '');
+  if (digits.length < 10 || digits.length > 15) return res.status(400).json({ error: 'This lead does not have a callable phone number' });
+  const caller = await one(`SELECT u.name, COALESCE(
+    CASE WHEN u.role='owner' THEN NULLIF(b.owner_phone,'') END, NULLIF(u.phone,'')) AS phone
+    FROM users u JOIN businesses b ON b.id=u.business_id
+    WHERE u.id=$1 AND u.business_id=$2`, [req.user.uid, req.businessId]);
+  if (!caller) return res.sendStatus(403);
+  const provider = req.body.via === 'auto' && callingReady();
+  if (provider && (!e164(caller.phone) || !e164(conversation.phone))) {
+    return res.status(400).json({ error: 'Add a valid phone number to your team profile before using click-to-call' });
+  }
+  const via = req.body.via === 'auto' ? (provider ? 'twilio' : 'whatsapp') : req.body.via;
+  const call = await one(`INSERT INTO call_logs
+      (business_id, conversation_id, initiated_by, caller_name, phone, via)
+    VALUES ($1,$2,$3,$4,$5,$6)
+    RETURNING id, conversation_id, phone, via, status, duration_seconds, started_at, ended_at, caller_name, initiated_by`,
+  [req.businessId, conversation.id, req.user.uid, caller.name, conversation.phone, via]);
+  if (provider) {
+    try {
+      const sid = await placeOwnerFirstCall({ callId: call.id, ownerPhone: caller.phone, customerPhone: conversation.phone });
+      await q('UPDATE call_logs SET provider_sid=$2 WHERE id=$1', [call.id, sid]);
+    } catch (error) {
+      await q("UPDATE call_logs SET status='no_answer', ended_at=now(), updated_at=now() WHERE id=$1", [call.id]);
+      publish(req.businessId, 'call-log', { conversationId: conversation.id, callId: call.id });
+      return res.status(502).json({ error: `Call provider could not start the call: ${error.message}` });
+    }
+  }
+  logAudit(req, { action: 'start_call', entityType: 'conversation', entityId: conversation.id, details: { callId: call.id, via: call.via } });
+  publish(req.businessId, 'call-log', { conversationId: conversation.id, callId: call.id });
+  res.status(201).json({ ...call, handoff: provider ? 'provider' : via });
+});
+
+r.patch('/calls/:id', validate(updateCallLogSchema), async (req, res) => {
+  const { status, duration_seconds } = req.body;
+  const call = await one(`UPDATE call_logs SET status=$3,
+      duration_seconds=$4, ended_at=now(), updated_at=now()
+    WHERE id=$1 AND business_id=$2 AND via<>'twilio'
+      AND ($5::uuid IS NULL OR EXISTS (
+        SELECT 1 FROM conversations c WHERE c.id=call_logs.conversation_id AND c.assigned_to=$5
+      ))
+    RETURNING id, conversation_id, phone, via, status, duration_seconds, started_at, ended_at, caller_name, initiated_by`,
+  [req.params.id, req.businessId, status, status === 'connected' ? duration_seconds : null, assignedOnly(req) ? req.user.uid : null]);
+  if (!call) return res.sendStatus(404);
+  logAudit(req, { action: 'update_call_log', entityType: 'call_log', entityId: call.id, details: { status, duration_seconds: call.duration_seconds } });
+  publish(req.businessId, 'call-log', { conversationId: call.conversation_id, callId: call.id });
+  res.json(call);
+});
+
 r.patch('/conversations/:id', validate(updateConversationSchema), async (req, res) => {
-  const { ai_enabled, tag } = req.body || {};
+  const { ai_enabled, tag, assigned_to } = req.body || {};
+  if (assigned_to !== undefined && !['owner','manager'].includes(req.user.role)) {
+    return res.status(403).json({ error: 'Only the owner or a manager can assign leads.' });
+  }
+  if (assigned_to) {
+    const member = await one(`SELECT id FROM users WHERE id=$1 AND business_id=$2 AND account_status='active'`,
+    [assigned_to,req.businessId]);
+    if (!member) return res.status(400).json({ error: 'Choose an active team member in this business.' });
+  }
   const updates = [];
   const vals = [req.params.id, req.businessId];
 
@@ -197,14 +568,29 @@ r.patch('/conversations/:id', validate(updateConversationSchema), async (req, re
     vals.push(tag);
     updates.push(`tag = $${vals.length}`);
   }
+  if (assigned_to !== undefined) {
+    vals.push(assigned_to);
+    updates.push(`assigned_to=$${vals.length}`);
+  }
 
   if (!updates.length) return res.status(400).json({ error: 'No fields to update' });
 
+  let scope = '';
+  if (assignedOnly(req)) {
+    vals.push(req.user.uid);
+    scope = `AND assigned_to=$${vals.length}`;
+  }
   const conv = await one(
-    `UPDATE conversations SET ${updates.join(', ')} WHERE id = $1 AND business_id = $2 RETURNING *`,
+    `UPDATE conversations SET ${updates.join(', ')} WHERE id = $1 AND business_id = $2
+      ${scope}
+      RETURNING *`,
     vals
   );
   if (!conv) return res.sendStatus(404);
+  if (assigned_to !== undefined) {
+    await q('UPDATE positive_customer_signals SET assigned_to=$3,updated_at=now() WHERE business_id=$1 AND conversation_id=$2',
+      [req.businessId,conv.id,assigned_to]);
+  }
   if (typeof ai_enabled === 'boolean') {
     const m = await saveMessage(conv.id, 'system', ai_enabled ? 'AI agent took the chat back' : 'You took over this chat. AI is paused.');
     publish(req.businessId, 'message', { conversationId: conv.id, message: m });
@@ -215,9 +601,95 @@ r.patch('/conversations/:id', validate(updateConversationSchema), async (req, re
   res.json(conv);
 });
 
+// ---------- Positive Customers ----------
+r.get('/positive-customers/count', async (req, res) => {
+  const result = await one(`SELECT count(*)::int AS count FROM positive_customer_signals
+    WHERE business_id=$1 AND status='new' AND ($2::uuid IS NULL OR assigned_to=$2)`,
+  [req.businessId,assignedOnly(req) ? req.user.uid : null]);
+  res.json({ count: result.count });
+});
+
+r.get('/positive-customers', async (req, res) => {
+  const themeId = typeof req.query.theme === 'string' && req.query.theme !== 'all' ? req.query.theme : null;
+  const rows = await many(`SELECT s.id, s.conversation_id, s.theme_id, s.theme_name, s.reason, s.confidence,
+      s.trigger_message, s.score, (SELECT sum(theme_score)::int FROM
+        (SELECT max(s2.score) AS theme_score FROM positive_customer_signals s2
+          WHERE s2.business_id=s.business_id AND s2.conversation_id=s.conversation_id
+          GROUP BY s2.theme_id) scored) AS total_score,
+      s.status, s.assigned_to, u.name AS assigned_name, s.detected_at,
+      c.channel_type AS channel, ct.name, ct.phone
+    FROM positive_customer_signals s
+    JOIN conversations c ON c.id=s.conversation_id AND c.business_id=s.business_id
+    JOIN contacts ct ON ct.id=c.contact_id
+    LEFT JOIN users u ON u.id=s.assigned_to AND u.business_id=s.business_id
+    WHERE s.business_id=$1 AND ($2::uuid IS NULL OR (s.assigned_to=$2 AND c.assigned_to=$2))
+      ${themeId ? 'AND s.theme_id=$3' : ''}
+    ORDER BY s.detected_at DESC`,
+  themeId
+    ? [req.businessId,assignedOnly(req) ? req.user.uid : null,themeId]
+    : [req.businessId,assignedOnly(req) ? req.user.uid : null]);
+  res.json(rows);
+});
+
+r.patch('/positive-customers/:id', validate(updatePositiveCustomerSchema), async (req, res) => {
+  const { status, theme_id, assigned_to } = req.body;
+  if ((theme_id !== undefined || assigned_to !== undefined) && !['owner','manager'].includes(req.user.role)) {
+    return res.status(403).json({ error: 'Only the owner or a manager can change intent routing.' });
+  }
+  const current = await one(`SELECT id, conversation_id, trigger_message_id, theme_id, score, theme_points FROM positive_customer_signals
+    WHERE id=$1 AND business_id=$2 AND ($3::uuid IS NULL OR assigned_to=$3)`,
+  [req.params.id,req.businessId,assignedOnly(req) ? req.user.uid : null]);
+  if (!current) return res.sendStatus(404);
+
+  const updates = [];
+  const values = [req.params.id, req.businessId];
+  if (status !== undefined) {
+    values.push(status);
+    updates.push(`status=$${values.length}`);
+  }
+  if (theme_id !== undefined) {
+    const business = await one('SELECT settings FROM businesses WHERE id=$1', [req.businessId]);
+    const theme = settingsOf(business).positive_customers.themes.find(item => item.id === theme_id && item.enabled);
+    if (!theme) return res.status(400).json({ error: 'Choose an enabled theme' });
+    const previousTheme = settingsOf(business).positive_customers.themes.find(item => item.id === current.theme_id);
+    const duplicate = await one(`SELECT 1 FROM positive_customer_signals
+      WHERE business_id=$1 AND conversation_id=$2 AND trigger_message_id=$3 AND theme_id=$4 AND id<>$5`,
+    [req.businessId, current.conversation_id, current.trigger_message_id, theme_id, current.id]);
+    if (duplicate) return res.status(409).json({ error: 'This message already has an entry in that theme' });
+    values.push(theme.id, theme.name, current.theme_points || previousTheme?.points || 0, theme.points);
+    updates.push(`theme_id=$${values.length - 3}`, `theme_name=$${values.length - 2}`,
+      `score=GREATEST(0,score-$${values.length - 1}+$${values.length})`, `theme_points=$${values.length}`);
+  }
+  if (assigned_to !== undefined) {
+    if (assigned_to !== null) {
+      const member = await one(`SELECT id FROM users WHERE id=$1 AND business_id=$2 AND account_status='active'`,
+      [assigned_to,req.businessId]);
+      if (!member) return res.status(400).json({ error: 'Choose an active team member in this business' });
+    }
+    values.push(assigned_to);
+    updates.push(`assigned_to=$${values.length}`);
+  }
+  updates.push('updated_at=now()');
+  const signal = await one(`UPDATE positive_customer_signals SET ${updates.join(', ')}
+    WHERE id=$1 AND business_id=$2
+      AND ($${values.length + 1}::uuid IS NULL OR assigned_to=$${values.length + 1})
+    RETURNING id, conversation_id, theme_id, theme_name, score, status, assigned_to`,
+  [...values,assignedOnly(req) ? req.user.uid : null]);
+  if (!signal) return res.sendStatus(404);
+  if (assigned_to !== undefined) {
+    await q('UPDATE conversations SET assigned_to=$3 WHERE id=$1 AND business_id=$2',
+      [current.conversation_id,req.businessId,assigned_to]);
+  }
+  logAudit(req, { action: 'update_positive_customer', entityType: 'positive_customer', entityId: signal.id, details: { status, theme_id, assigned_to } });
+  publish(req.businessId, 'positive-customer', { conversationId: signal.conversation_id, updated: true });
+  res.json(signal);
+});
+
 /** Sample / test chats only: type as the customer to see the AI reply (real chats come from Meta). */
 r.post('/conversations/:id/customer', async (req, res) => {
-  const conv = await one(`SELECT c.*, ct.external_id, ct.name, ct.phone FROM conversations c JOIN contacts ct ON ct.id = c.contact_id WHERE c.id = $1 AND c.business_id = $2`, [req.params.id, req.businessId]);
+  const conv = await one(`SELECT c.*, ct.external_id, ct.name, ct.phone FROM conversations c JOIN contacts ct ON ct.id = c.contact_id
+    WHERE c.id = $1 AND c.business_id = $2${conversationScope(req)}`,
+  assignedOnly(req) ? [req.params.id,req.businessId,req.user.uid] : [req.params.id,req.businessId]);
   if (!conv) return res.sendStatus(404);
   if (!/^(sample|test)-/.test(conv.external_id)) return res.status(403).json({ error: 'Only sample or test chats can be simulated' });
   const text = String(req.body?.text || '').trim();
@@ -227,7 +699,7 @@ r.post('/conversations/:id/customer', async (req, res) => {
 });
 
 /** "Test karo" — chat with your own agent from the dashboard before connecting anything. */
-r.post('/test-chat', async (req, res) => {
+r.post('/test-chat', requireOwnerOrManager, async (req, res) => {
   const channel = await one(`SELECT * FROM channels WHERE business_id = $1 AND type = 'website'`, [req.businessId]);
   const text = String(req.body?.text || '').trim();
   if (!text || text.length > 2000) return res.status(400).json({ error: 'Enter a message between 1 and 2000 characters.' });
@@ -239,7 +711,7 @@ r.post('/test-chat', async (req, res) => {
 // ---------- Knowledge ----------
 // `structured` = the sections the owner fills (products, FAQs, offers…); `content` = the text the AI reads,
 // compiled from those sections by the dashboard so both always match.
-r.get('/knowledge', async (req, res) => {
+r.get('/knowledge', requireOwnerOrManager, async (req, res) => {
   res.json(await one(`SELECT content, structured, updated_at FROM knowledge_base WHERE business_id = $1`, [req.businessId]) || { content: '', structured: {} });
 });
 r.put('/knowledge', requireOwner, async (req, res) => {
@@ -253,9 +725,11 @@ r.put('/knowledge', requireOwner, async (req, res) => {
 
 // ---------- Notifications ----------
 r.get('/notifications', async (req, res) => {
+  if (assignedOnly(req)) return res.json([]);
   res.json(await many(`SELECT * FROM notifications WHERE business_id = $1 ORDER BY created_at DESC LIMIT 50`, [req.businessId]));
 });
 r.post('/notifications/read', async (req, res) => {
+  if (assignedOnly(req)) return res.sendStatus(204);
   await q(`UPDATE notifications SET read = true WHERE business_id = $1`, [req.businessId]);
   res.sendStatus(204);
 });
@@ -289,7 +763,7 @@ r.post('/integrations/sync/:id', requireOwner, async (req,res) => {
 });
 
 // ---------- Channels ----------
-r.get('/channels', async (req, res) => {
+r.get('/channels', requireOwnerOrManager, async (req, res) => {
   res.json(await many(`SELECT id, type, status, display_name, page_id, phone_number_id, waba_id, ig_user_id, meta, created_at FROM channels WHERE business_id = $1`, [req.businessId]));
 });
 

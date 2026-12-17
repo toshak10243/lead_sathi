@@ -22,6 +22,7 @@ const paths = {
   back: <path d="M19 12H5M11 18l-6-6 6-6" />,
   x: <path d="M18 6L6 18M6 6l12 12" />,
   download: <><path d="M12 3v12M7 10l5 5 5-5" /><path d="M4 21h16" /></>,
+  upload: <><path d="M12 16V4M7 9l5-5 5 5" /><path d="M4 16v4h16v-4" /></>,
   trash: <><path d="M4 7h16M10 11v6M14 11v6" /><path d="M6 7l1 13h10l1-13M9 7V4h6v3" /></>,
   clock: <><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></>,
   link: <><path d="M10 14a4 4 0 005.7 0l3-3a4 4 0 00-5.7-5.7l-1 1" /><path d="M14 10a4 4 0 00-5.7 0l-3 3a4 4 0 005.7 5.7l1-1" /></>,
@@ -49,10 +50,12 @@ export const CHANNELS = {
   messenger: { label: 'Messenger', icon: 'fb', color: 'var(--c-fb)', short: 'FB' },
   leadform: { label: 'Lead Form', icon: 'form', color: 'var(--c-form)', short: 'Form' },
   website: { label: 'Website', icon: 'globe', color: 'var(--c-web)', short: 'Web' },
+  imported: { label: 'Imported', icon: 'download', color: 'var(--ink-3)', short: 'CSV' },
 };
 
 export function ChannelChip({ type }) {
-  const c = CHANNELS[type] || CHANNELS.website;
+  const c = CHANNELS[type];
+  if (!c) return <span className="chip"><i style={{ background: 'var(--ink-3)' }} />{String(type || 'Imported')}</span>;
   return <span className="chip"><i style={{ background: c.color }} />{c.label}</span>;
 }
 

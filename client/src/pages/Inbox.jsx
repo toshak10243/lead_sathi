@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState, useCallback } from 'react';
 import { api } from '../api/index.js';
 import { leadFields } from '../lib/fields.js';
 import { Icon, Avatar, Tag, Switch, ScoreRing, CHANNELS, ChannelChip, timeAgo, clock } from '../components/ui.jsx';
+import { CallButton, CallHistory } from '../components/CallControls.jsx';
 
 const FILTERS = [['all', 'All'], ['hot', 'Hot'], ['warm', 'Warm'], ['new', 'New'], ['cold', 'Junk']];
 const QUICK = ['3kW ka total kitna padega?', 'Subsidy kab tak aati hai?', 'EMI milegi?', 'Mera bill 4500 hai', 'Battery wala system hai?', 'Discount doge?', 'Manager se baat karni hai'];
@@ -13,11 +14,11 @@ export default function Inbox({ me, openId, setOpenId, say }) {
   const [q, setQ] = useState('');
   const [conv, setConv] = useState(null);
   const [typing, setTyping] = useState(false);
-  const [leadOpen, setLeadOpen] = useState(false);
+  const [leadOpen, setLeadOpen] = useState(!!openId);
   const [chatOpen, setChatOpen] = useState(!!openId);
 
   const loadList = useCallback(() => api.conversations(filter).then(setList), [filter]);
-  const loadConv = useCallback(id => id && api.conversation(id).then(setConv), []);
+  const loadConv = useCallback(id => id && api.conversation(id).then(setConv).catch(e => { setConv(null); say?.(e.message); }), [say]);
 
   useEffect(() => { loadList(); }, [loadList]);
   useEffect(() => {
@@ -32,6 +33,14 @@ export default function Inbox({ me, openId, setOpenId, say }) {
     ];
     return () => offs.forEach(f => f());
   }, [openId, loadConv, loadList]);
+  useEffect(() => {
+    if (api.mode !== 'real' || !['sales_executive','support'].includes(me?.user?.role)) return undefined;
+    const timer = setInterval(() => {
+      loadList();
+      if (openId) loadConv(openId);
+    }, 15000);
+    return () => clearInterval(timer);
+  }, [me?.user?.role, openId, loadConv, loadList]);
   useEffect(() => { setTyping(false); }, [openId]);
 
   const shown = list.filter(c => !q || (c.name + ' ' + (c.phone || '') + ' ' + (c.lastBody || '')).toLowerCase().includes(q.toLowerCase()));
@@ -129,6 +138,7 @@ function Chat({ conv, typing, say, onBack, onLead, onToggleAi }) {
             }
           }} />
         </div>
+        <CallButton conversationId={conv.id} phone={conv.phone} name={conv.name} say={say} compact />
         <button className="btn sm leadbtn" onClick={onLead}>Lead card</button>
       </div>
 
@@ -144,6 +154,14 @@ function Chat({ conv, typing, say, onBack, onLead, onToggleAi }) {
               <div className={'bub ' + m.sender}>
                 <span className="by">{m.sender === 'ai' ? <><Icon name="spark" />AI Agent</> : m.sender === 'owner' ? 'You' : conv.name.split(' ')[0]}</span>
                 {m.body}
+                {m.media?.map(asset => (
+                  <div className="message-attachment" key={asset.id || asset.url}>
+                    {asset.type === 'image' ? <a href={asset.url} target="_blank" rel="noreferrer"><img src={asset.url} alt={asset.item_name || asset.name || 'Shared product'} /></a> :
+                      asset.type === 'video' ? <video src={asset.url} controls preload="metadata" /> :
+                        <a href={asset.url} target="_blank" rel="noreferrer">{asset.name || 'Open catalog PDF'}</a>}
+                    {asset.item_name && <span>{asset.item_name}</span>}
+                  </div>
+                ))}
                 <span className="t">{clock(m.at)}{m.sender !== 'customer' && m.status ? ' ? ' + ({local:'Test only',available:'Available in widget',failed:'Failed',sent:'Sent',delivered:'Delivered',read:'Read'}[m.status] || m.status) : ''}</span>
                 {m.error && <span role="alert">{m.error}</span>}
               </div>
@@ -186,8 +204,9 @@ function LeadPanel({ conv, fields: FIELDS, onClose, say }) {
       <button className="btn ghost sm leadbtn" style={{ alignSelf: 'flex-end' }} onClick={onClose}><Icon name="x" />Close</button>
       <div className="ilead-top">
         <Avatar name={conv.name} channel={conv.channel} size="lg" />
-        <div style={{ minWidth: 0 }}><b>{conv.name}</b><span className="phone">{conv.phone || '—'}</span>
+        <div style={{ minWidth: 0, flex: 1 }}><b>{conv.name}</b><span className="phone">{conv.phone || '—'}</span>
           <div style={{ display: 'flex', gap: 6, marginTop: 6, flexWrap: 'wrap' }}><Tag tag={conv.tag} /><ChannelChip type={conv.channel} /></div></div>
+        <CallButton conversationId={conv.id} phone={conv.phone} name={conv.name} say={say} />
       </div>
 
       {conv.crmState?.stage && <div className="note"><b>CRM stage: {conv.crmState.stage.replaceAll('_',' ')}</b>{conv.crmState.assigned_to && <p>Assigned to: {conv.crmState.assigned_to}</p>}{['booked','lost','opted_out'].includes(conv.crmState.stage)&&<p>Automated replies are stopped. Reopen this lead in the CRM before resuming AI.</p>}</div>}
@@ -208,7 +227,7 @@ function LeadPanel({ conv, fields: FIELDS, onClose, say }) {
         <button className="btn ink" style={{ flex: 1 }} onClick={() => api.update(conv.id, { ai: !conv.ai })}>{conv.ai ? 'Take over chat' : 'Hand back to AI'}</button>
         <button className="btn" style={{ flex: 1 }} onClick={() => { api.update(conv.id, { tag: conv.tag === 'hot' ? 'warm' : 'hot' }); say(conv.tag === 'hot' ? 'Marked warm' : 'Marked hot'); }}>{conv.tag === 'hot' ? 'Mark warm' : 'Mark hot'}</button>
       </div>
-      {conv.phone && conv.phone !== '—' && <div className="note">Call: <b className="mono">{conv.phone}</b></div>}
+      <CallHistory conversationId={conv.id} say={say} />
 
       <div>
         <div className="eyebrow" style={{ marginBottom: 10 }}>Timeline</div>
