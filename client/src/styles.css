@@ -339,6 +339,13 @@ td.sum{color:var(--ink-2);max-width:360px}
 .status i{width:8px;height:8px;border-radius:50%}
 .status.on{color:var(--ok)} .status.on i{background:var(--ok)}
 .status.off{color:var(--ink-3)} .status.off i{background:var(--line-2)}
+.status.healthy{color:var(--ok)} .status.healthy i{background:var(--ok)}
+.status.warning,.status.unknown{color:var(--sun-text)} .status.warning i,.status.unknown i{background:var(--sun)}
+.status.error{color:var(--red,#b42318)} .status.error i{background:currentColor}
+.channel-health{display:flex;flex-direction:column;gap:3px;font-size:12px;color:var(--ink-2)}
+.channel-operations .card-h{justify-content:space-between}.channel-operations .card-b{display:flex;flex-direction:column;gap:10px}
+.channel-operations h4{font-size:14px;margin:8px 0 0}.channel-operation{display:flex;align-items:center;justify-content:space-between;gap:12px;border-top:1px solid var(--line);padding:10px 0}
+.channel-operation>div{min-width:0}.channel-operation b,.channel-operation span{display:block;overflow-wrap:anywhere}.channel-operation span{font-size:12px;color:var(--ink-2);margin-top:3px}
 .chcard .connected{font-family:var(--f-mono);font-size:13px;background:var(--panel-2);border:1px solid var(--line);border-radius:8px;padding:6px 10px}
 .flow{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
 .flowcard{padding:16px 18px;display:flex;flex-direction:column;gap:10px}

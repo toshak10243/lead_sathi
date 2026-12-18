@@ -11,12 +11,35 @@ const INFO = {
   website: { what: 'A chat bubble on your website. One line of code.', btn: 'Get the code' },
 };
 
-export default function Channels({ me, say }) {
+export default function Channels({ me, say, go }) {
   const [list, setList] = useState([]);
   const [open, setOpen] = useState(null);
+  const [checking, setChecking] = useState('');
+  const [replaying, setReplaying] = useState('');
+  const [operations, setOperations] = useState({ jobs:[],messages:[] });
+  const canOperate = me?.user?.role === 'owner' && api.mode === 'real';
   const load = () => api.channels().then(setList);
   useEffect(() => { load(); }, []);
+  useEffect(() => {
+    if (!canOperate) return undefined;
+    const refresh = () => api.channelOperations().then(setOperations).catch(e => say(e.message));
+    refresh();
+    const timer = setInterval(refresh,15000);
+    return () => clearInterval(timer);
+  }, [canOperate]);
   const byType = Object.fromEntries(list.filter(c => c.status === 'connected').map(c => [c.type, c]));
+  const check = async type => {
+    setChecking(type);
+    try { await api.checkChannelHealth(type); await load(); say('Channel health checked'); }
+    catch (error) { await load(); say(error.message); }
+    finally { setChecking(''); }
+  };
+  const replay = async id => {
+    setReplaying(id);
+    try { await api.replayInboundJob(id); setOperations(await api.channelOperations()); say('Inbound job queued for replay'); }
+    catch (error) { say(error.message); }
+    finally { setReplaying(''); }
+  };
 
   return (
     <div className="page">
@@ -35,20 +58,30 @@ export default function Channels({ me, say }) {
 
       <section className="chgrid">
         {['whatsapp', 'instagram', 'messenger', 'leadform', 'website'].map(t => {
-          const ch = CHANNELS[t], on = byType[t];
+          const ch = CHANNELS[t], on = byType[t], saved = list.find(item => item.type === t);
+          const health = on?.health || { state:on ? 'unknown' : 'disconnected',reason:on ? 'Check this connection.' : 'Not connected.' };
           return (
             <div key={t} className="card chcard">
               <div className="top">
                 <div className="chlogo" style={{ background: ch.color }}><Icon name={ch.icon} /></div>
                 <div style={{ flex: 1 }}><b>{ch.label}</b>
-                  <span className={'status ' + (on ? 'on' : 'off')}><i />{on ? 'Connected' : 'Not connected'}</span></div>
+                  <span className={'status ' + (on ? health.state : 'off')}><i />{on ? ({healthy:'Healthy',warning:'Warning',error:'Needs attention',unknown:'Needs check'}[health.state] || 'Connected') : 'Not connected'}</span></div>
               </div>
               <p>{INFO[t].what}</p>
               {on && <div className="connected">{on.display_name}</div>}
+              {on && <div className="channel-health" role="status">
+                <span>{health.reason}</span>
+                {on.token_expires_at && <span>Token expires {new Date(on.token_expires_at).toLocaleDateString('en-IN')}</span>}
+                {on.data_access_expires_at && <span>Data access expires {new Date(on.data_access_expires_at).toLocaleDateString('en-IN')}</span>}
+                {on.health_checked_at && <span>Checked {new Date(on.health_checked_at).toLocaleString('en-IN')}</span>}
+                {on.failed_messages > 0 && <span>{on.failed_messages} failed message{on.failed_messages === 1 ? '' : 's'} in 30 days</span>}
+              </div>}
+              {!on && saved?.status === 'error' && saved.last_error_reason && <div className="channel-health">{saved.last_error_reason}</div>}
               <div style={{ display: 'flex', gap: 8 }}>
                 {on ? (
                   <>
                     {t === 'website' && <button className="btn sm" onClick={() => setOpen('website')}>View code</button>}
+                    {canOperate && t !== 'website' && <button className="btn sm" disabled={!!checking} onClick={() => check(t)}>{checking === t ? 'Checking…' : 'Check health'}</button>}
                     <button className="btn sm ghost" onClick={async () => { await api.disconnect(t); load(); say(ch.label + ' disconnected'); }}>Disconnect</button>
                   </>
                 ) : (
@@ -59,6 +92,24 @@ export default function Channels({ me, say }) {
           );
         })}
       </section>
+
+      {canOperate && <section className="card channel-operations">
+        <div className="card-h"><h3>Delivery and inbound failures</h3><button className="btn sm" onClick={() => api.channelOperations().then(setOperations).catch(e => say(e.message))}>Refresh</button></div>
+        <div className="card-b">
+          <h4>Failed inbound jobs</h4>
+          {!operations.jobs.length && <p className="muted">No failed inbound jobs for this business.</p>}
+          {operations.jobs.map(job => <div className="channel-operation" key={job.id}>
+            <div><b>{job.source_type || 'Meta webhook'}</b><span>{job.last_error || 'Processing failed'} · {new Date(job.created_at).toLocaleString('en-IN')} · {job.attempts} attempts</span></div>
+            <button className="btn sm" disabled={!job.replayable || !!replaying} onClick={() => replay(job.id)}>{replaying === job.id ? 'Queuing…' : job.replayable ? 'Replay' : 'Payload expired'}</button>
+          </div>)}
+          <h4>Failed messages · last 30 days</h4>
+          {!operations.messages.length && <p className="muted">No failed messages.</p>}
+          {operations.messages.map(message => <div className="channel-operation" key={message.id}>
+            <div><b>{message.name || message.channel_type} · {message.sender}</b><span>{message.error || 'Delivery failed'} · {new Date(message.created_at).toLocaleString('en-IN')}</span></div>
+            <button className="btn sm" onClick={() => go?.('inbox',message.conversation_id)}>Open chat</button>
+          </div>)}
+        </div>
+      </section>}
 
       <div>
         <div className="eyebrow" style={{ marginBottom: 10 }}>How a lead reaches you when your ad runs</div>

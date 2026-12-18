@@ -20,6 +20,7 @@ before(async () => {
   process.env.PGOPTIONS = `-c search_path=${schema},public`;
   process.env.NODE_ENV='test'; process.env.PORT='0';
   process.env.GEMINI_API_KEY='test-key-never-sent-outside'; process.env.ANTHROPIC_API_KEY='';
+  process.env.META_APP_ID='test-meta-app'; process.env.META_APP_SECRET='test-meta-secret';
   process.env.RESEND_API_KEY='test-email-key'; process.env.EMAIL_FROM='LeadSathi <accounts@example.test>';
   process.env.SUPABASE_URL='https://storage.example.test';
   process.env.SUPABASE_SERVICE_ROLE_KEY='test-storage-key';
@@ -228,6 +229,7 @@ test('sales pilot reliability',async t => {
     assert.equal(managerRow.payment_status,undefined);
     assert.equal((await request('/api/team/payroll.csv?month=2026-12',{auth:managerToken})).status,403);
     assert.equal((await request(`/api/privacy/customers/${teamConversation}/export`,{auth:managerToken})).status,403);
+    assert.equal((await request('/api/channels/operations',{auth:managerToken})).status,403);
     assert.equal((await request('/api/media',{auth:managerToken})).status,200);
     assert.equal((await request('/api/media/products',{method:'POST',auth:managerToken,body:{name:'Blocked product'}})).status,403);
     const ownerRow=(await request('/api/team?month=2026-12')).data.find(member=>member.id===userId);
@@ -258,6 +260,7 @@ test('sales pilot reliability',async t => {
     assert.equal((await request('/auth/login',{method:'POST',auth:null,body:{email:'sales@example.test',password:'sales-pass-123'}})).status,200);
     assert.equal((await request('/api/team',{auth:salesToken})).status,403);
     assert.equal((await request('/api/media',{auth:salesToken})).status,403);
+    assert.equal((await request('/api/channels/operations',{auth:salesToken})).status,403);
     assert.equal((await request(`/api/privacy/customers/${teamConversation}/export`,{auth:salesToken})).status,403);
     assert.equal((await request(`/api/privacy/customers/${teamConversation}`,{method:'DELETE',auth:salesToken})).status,403);
     assert.equal((await request('/api/channels',{auth:salesToken})).status,403);
@@ -279,6 +282,7 @@ test('sales pilot reliability',async t => {
     assert.deepEqual((await request('/api/integrations/deliveries',{auth:otherToken})).data,[]);
     assert.equal((await request(`/api/conversations/${conversationId}/calls`,{auth:otherToken})).status,404);
     assert.equal((await request(`/api/privacy/customers/${teamConversation}/export`,{auth:otherToken})).status,404);
+    assert.deepEqual((await request('/api/channels/operations',{auth:otherToken})).data.jobs,[]);
   });
   await t.test('customer privacy export, deletion and retention stay tenant scoped',async()=>{
     const phone='9876501234';
@@ -348,6 +352,71 @@ test('sales pilot reliability',async t => {
     const job=(await pool.query('SELECT status,body FROM inbound_jobs WHERE id=$1',[first.id])).rows[0];
     assert.equal(job.status,'done');assert.deepEqual(job.body,{});
     assert.equal(await processInboundJob(async()=>{}),false);
+  });
+  await t.test('channel health, failed reasons and owner replay are scoped and safe',async()=>{
+    const {encryptToken}=await import('../src/services/crypto.js');
+    const phoneId=`phone-${randomUUID()}`;
+    await pool.query(`INSERT INTO channels(business_id,type,status,display_name,phone_number_id,access_token)
+      VALUES ($1,'whatsapp','connected','Test number',$2,$3) ON CONFLICT(business_id,type)
+      DO UPDATE SET status='connected',phone_number_id=EXCLUDED.phone_number_id,access_token=EXCLUDED.access_token`,
+    [businessId,phoneId,encryptToken('test-meta-token')]);
+    const before=(await request('/api/channels')).data.find(row=>row.type==='whatsapp');
+    assert.equal(before.health.state,'unknown');
+    assert.equal(before.access_token,undefined);
+    const priorFetch=global.fetch;
+    global.fetch=async url => {
+      assert.match(String(url),/\/debug_token\?/);
+      return new Response(JSON.stringify({data:{is_valid:true,app_id:'test-meta-app',
+        expires_at:Math.floor(Date.now()/1000)+864000,scopes:['whatsapp_business_messaging']}}),{status:200});
+    };
+    try { assert.equal((await request('/api/channels/whatsapp/check',{method:'POST'})).status,200); }
+    finally { global.fetch=priorFetch; }
+    const healthy=(await request('/api/channels')).data.find(row=>row.type==='whatsapp');
+    assert.equal(healthy.health.state,'healthy');
+    assert.deepEqual(healthy.granted_permissions,['whatsapp_business_messaging']);
+    await pool.query("UPDATE channels SET token_expires_at=now()+interval '2 days' WHERE id=$1",[healthy.id]);
+    assert.equal((await request('/api/channels')).data.find(row=>row.id===healthy.id).health.state,'warning');
+    await pool.query("UPDATE channels SET token_expires_at=now()-interval '1 minute' WHERE id=$1",[healthy.id]);
+    assert.equal((await request('/api/channels')).data.find(row=>row.id===healthy.id).health.state,'error');
+    await pool.query("UPDATE channels SET token_expires_at=now()+interval '10 days' WHERE id=$1",[healthy.id]);
+    const providerId=`provider-${randomUUID()}`;
+    const sent=(await pool.query(`INSERT INTO messages(conversation_id,sender,body,status,provider_id)
+      VALUES ($1,'ai','Test reply','sent',$2) RETURNING id`,[conversationId,providerId])).rows[0];
+    const {processMetaBody}=await import('../src/routes/webhooks.js');
+    await processMetaBody({object:'whatsapp_business_account',entry:[{changes:[{value:{
+      metadata:{phone_number_id:phoneId},statuses:[{id:providerId,status:'failed',errors:[{code:131026,title:'Message undeliverable'}]}],
+    }}]}]});
+    const failed=(await pool.query('SELECT status,error FROM messages WHERE id=$1',[sent.id])).rows[0];
+    assert.equal(failed.status,'failed'); assert.match(failed.error,/131026.*Message undeliverable/);
+    assert.equal((await request('/api/channels/operations')).data.messages.some(row=>row.id===sent.id),true);
+    const event={object:'whatsapp_business_account',entry:[{changes:[{value:{metadata:{phone_number_id:phoneId},messages:[]}}]}]};
+    const {storeInbound,processInboundJob}=await import('../src/services/inbound.js');
+    const job=await storeInbound(event);
+    assert.equal((await pool.query('SELECT business_id FROM inbound_jobs WHERE id=$1',[job.id])).rows[0].business_id,businessId);
+    await pool.query(`UPDATE inbound_jobs SET attempts=5,next_attempt_at=now() WHERE id=$1`,[job.id]);
+    await processInboundJob(async()=>{const error=new Error('private provider details');error.meta={code:10};throw error;});
+    const operations=await request('/api/channels/operations');
+    const listed=operations.data.jobs.find(row=>row.id===job.id);
+    assert.equal(listed.replayable,true);
+    assert.match(listed.last_error,/permission/i);
+    assert.equal(JSON.stringify(operations.data).includes('private provider details'),false);
+    assert.equal((await request('/api/channels')).data.find(row=>row.id===healthy.id).health.state,'error');
+    global.fetch=async () => new Response(JSON.stringify({data:{is_valid:true,app_id:'test-meta-app',
+      expires_at:Math.floor(Date.now()/1000)+864000,scopes:['whatsapp_business_messaging']}}),{status:200});
+    try { assert.equal((await request('/api/channels/whatsapp/check',{method:'POST'})).status,200); }
+    finally { global.fetch=priorFetch; }
+    assert.equal((await request('/api/channels')).data.find(row=>row.id===healthy.id).health.state,'error',
+      'valid token check must not hide an observed permission failure');
+    const otherLogin=await request('/auth/login',{method:'POST',auth:null,body:{email:'other@example.test',password:'other-pass-123'}});
+    const otherToken=jwtFromCookie(otherLogin);
+    assert.deepEqual((await request('/api/channels/operations',{auth:otherToken})).data.jobs,[]);
+    assert.equal((await request(`/api/channels/inbound/${job.id}/replay`,{method:'POST',auth:otherToken})).status,404);
+    assert.equal((await request(`/api/channels/inbound/${job.id}/replay`,{method:'POST'})).status,202);
+    assert.equal((await request(`/api/channels/inbound/${job.id}/replay`,{method:'POST'})).status,404);
+    await processInboundJob(async()=>{});
+    assert.equal((await pool.query('SELECT status,body FROM inbound_jobs WHERE id=$1',[job.id])).rows[0].status,'done');
+    assert.equal((await storeInbound(event)).id,job.id);
+    await pool.query("DELETE FROM channels WHERE business_id=$1 AND type='whatsapp'",[businessId]);
   });
   await t.test('invalid settings and private webhook URLs cannot be saved',async()=>{
     assert.equal((await request('/api/settings',{method:'PUT',body:{settings:{ai:{max_ai_replies:-1}}}})).status,400);

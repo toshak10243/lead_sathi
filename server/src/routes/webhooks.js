@@ -8,6 +8,7 @@ import { one, q } from '../db.js';
 import express from 'express';
 import { callbackUrl, outcomeFromCallback, verifyTwilioSignature } from '../services/calling.js';
 import { publish } from '../services/events.js';
+import { webhookFailure, recordChannelFailure } from '../services/channel-health.js';
 
 const r = Router();
 
@@ -56,10 +57,18 @@ r.post('/meta', async (req,res) => {
 async function onWhatsApp(body) {
   for (const entry of body.entry || []) for (const ch of entry.changes || []) {
     const v = ch.value || {};
+    const statusChannel = await findChannel('phone_number_id',v.metadata?.phone_number_id);
     for (const status of v.statuses || []) {
       if (!['sent','delivered','read','failed'].includes(status.status)) continue;
-      await q(`UPDATE messages SET status=$2,error=CASE WHEN $2='failed' THEN 'Provider reported delivery failure' ELSE NULL END
-        WHERE provider_id=$1 AND status<>'local' AND (status<>'read' OR $2='failed') AND (status<>'delivered' OR $2 IN ('read','failed'))`,[status.id,status.status]);
+      const failure = status.status === 'failed' ? webhookFailure(status.errors) : null;
+      const changed = await q(`UPDATE messages m SET status=$2,error=$3
+        FROM conversations c WHERE m.conversation_id=c.id AND m.provider_id=$1 AND m.status<>'local'
+          AND (m.status<>'read' OR $2='failed') AND (m.status<>'delivered' OR $2 IN ('read','failed'))
+        RETURNING c.business_id,m.conversation_id`,[status.id,status.status,failure?.reason || null]);
+      for (const row of changed.rows) publish(row.business_id,'message',{ conversationId:row.conversation_id });
+      if (failure && statusChannel && ['token_invalid','permission_denied'].includes(failure.code)) {
+        await recordChannelFailure(statusChannel.business_id,'whatsapp',{ meta:{ code:status.errors?.[0]?.code } });
+      }
     }
     if (!v.messages) continue;
     const channel = await findChannel('phone_number_id', v.metadata?.phone_number_id);

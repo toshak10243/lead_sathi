@@ -6,6 +6,25 @@ import { decryptToken } from './crypto.js';
 
 const G = config.meta.graph;
 
+export async function inspectToken(encryptedToken) {
+  if (!config.meta.appId || !config.meta.appSecret) throw new Error('Meta app credentials are not configured.');
+  const token = decryptToken(encryptedToken);
+  if (!token) throw Object.assign(new Error('Channel token is missing'),{ meta:{ code:190 } });
+  const url = new URL(`${G}/debug_token`);
+  url.searchParams.set('input_token',token);
+  const response = await fetch(url,{
+    headers:{ Authorization:`Bearer ${config.meta.appId}|${config.meta.appSecret}` },
+    signal:AbortSignal.timeout(10000),
+  });
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok || result.error) {
+    const error = new Error('Meta token check failed');
+    error.meta = result.error || {};
+    throw error;
+  }
+  return result.data || {};
+}
+
 async function graph(path, { method = 'GET', token, body, query = {} } = {}) {
   const actualToken = decryptToken(token);
   const url = new URL(G + path);

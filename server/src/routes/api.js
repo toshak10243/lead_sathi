@@ -25,6 +25,7 @@ import {
 import media from './media.js';
 import privacy from './privacy.js';
 import { callingReady, e164, placeOwnerFirstCall } from '../services/calling.js';
+import { channelHealth, failureInfo } from '../services/channel-health.js';
 
 const r = Router();
 r.use(requireAuth);
@@ -512,7 +513,7 @@ r.post('/conversations/:id/messages', validate(sendMessageSchema), async (req, r
   await q('UPDATE conversations SET ai_enabled=false,automation_version=automation_version+1 WHERE id=$1',[conv.id]);
   let delivery;
   try { delivery = await deliver(null, conv, text); }
-  catch { delivery = { status: 'failed', error: 'Message delivery failed. Check channel connection and messaging window.' }; }
+  catch (error) { delivery = { status:'failed', error:failureInfo(error).reason }; }
   const msg = await saveMessage(conv.id, 'owner', text, null, delivery);
   publish(req.businessId, 'message', { conversationId: conv.id, message: msg });
   publish(req.businessId, 'conversation', { conversationId: conv.id });
@@ -850,7 +851,69 @@ r.post('/integrations/sync/:id', requireOwner, async (req,res) => {
 
 // ---------- Channels ----------
 r.get('/channels', requireOwnerOrManager, async (req, res) => {
-  res.json(await many(`SELECT id, type, status, display_name, page_id, phone_number_id, waba_id, ig_user_id, meta, created_at FROM channels WHERE business_id = $1`, [req.businessId]));
+  const rows = await many(`SELECT id,type,status,display_name,page_id,phone_number_id,waba_id,ig_user_id,
+    meta,created_at,token_expires_at,data_access_expires_at,health_checked_at,last_success_at,
+    last_error_at,last_error_code,last_error_reason,granted_permissions,
+    access_token IS NOT NULL AS has_token,
+    (SELECT count(*)::int FROM conversations c JOIN messages m ON m.conversation_id=c.id
+      WHERE c.business_id=channels.business_id AND c.channel_type=channels.type
+        AND m.status='failed' AND m.created_at>now()-interval '30 days') AS failed_messages
+    FROM channels WHERE business_id=$1 ORDER BY type`,[req.businessId]);
+  res.json(rows.map(row => ({ ...row, health:channelHealth(row) })));
+});
+
+r.get('/channels/operations', requireOwner, async (req,res) => {
+  const [jobs,messages] = await Promise.all([
+    many(`SELECT id,source_type,attempts,last_error,created_at,body<>'{}'::jsonb AS replayable
+      FROM inbound_jobs WHERE business_id=$1 AND status='failed' ORDER BY created_at DESC LIMIT 50`,[req.businessId]),
+    many(`SELECT m.id,m.conversation_id,m.sender,m.error,m.created_at,c.channel_type,ct.name
+      FROM messages m JOIN conversations c ON c.id=m.conversation_id JOIN contacts ct ON ct.id=c.contact_id
+      WHERE c.business_id=$1 AND m.status='failed' AND m.created_at>now()-interval '30 days'
+      ORDER BY m.created_at DESC,m.id DESC LIMIT 50`,[req.businessId]),
+  ]);
+  res.json({ jobs,messages });
+});
+
+r.post('/channels/inbound/:id/replay', requireOwner, async (req,res) => {
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(req.params.id)) return res.status(400).json({ error:'Invalid job ID.' });
+  const job = await one(`UPDATE inbound_jobs SET status='pending',attempts=0,next_attempt_at=now(),
+    locked_at=NULL,last_error=NULL WHERE id=$1 AND business_id=$2 AND status='failed'
+      AND body<>'{}'::jsonb RETURNING id,status`,[req.params.id,req.businessId]);
+  if (!job) return res.status(404).json({ error:'Replayable failed job not found.' });
+  logAudit(req,{ action:'replay_inbound_job',entityType:'inbound_job',entityId:job.id });
+  res.status(202).json(job);
+});
+
+r.post('/channels/:type/check', requireOwner, async (req,res) => {
+  if (!['whatsapp','instagram','messenger','leadform'].includes(req.params.type)) return res.status(400).json({ error:'Choose a Meta channel.' });
+  const channel = await one('SELECT id,access_token,last_error_code,last_error_reason FROM channels WHERE business_id=$1 AND type=$2 AND status=$3',
+    [req.businessId,req.params.type,'connected']);
+  if (!channel) return res.sendStatus(404);
+  if (!channel.access_token) return res.status(409).json({ error:'Reconnect this channel to add a token.' });
+  if (!config.meta.appId || !config.meta.appSecret) return res.status(503).json({ error:'Meta app credentials are not configured.' });
+  try {
+    const inspected = await meta.inspectToken(channel.access_token);
+    const valid = inspected.is_valid === true && (!inspected.app_id || String(inspected.app_id)===String(config.meta.appId));
+    const expires = seconds => Number(seconds)>0 ? new Date(Number(seconds)*1000) : null;
+    // Token validity alone cannot prove a channel-specific delivery permission is granted.
+    const info = valid ? channel.last_error_code === 'permission_denied'
+      ? { code:'permission_denied',reason:channel.last_error_reason } : null
+      : failureInfo({ meta:{ code:190 } });
+    await q(`UPDATE channels SET health_checked_at=now(),token_expires_at=$2,data_access_expires_at=$3,
+      granted_permissions=$4,last_error_at=CASE WHEN $5 THEN NULL ELSE COALESCE(last_error_at,now()) END,
+      last_error_code=$6,last_error_reason=$7 WHERE id=$1`,
+    [channel.id,expires(inspected.expires_at),expires(inspected.data_access_expires_at),
+      Array.isArray(inspected.scopes) ? inspected.scopes.filter(scope=>typeof scope==='string').slice(0,100) : [],
+      valid && !info,info?.code || null,info?.reason || null]);
+    res.json({ valid,token_expires_at:expires(inspected.expires_at),
+      data_access_expires_at:expires(inspected.data_access_expires_at),permissions:inspected.scopes || [] });
+  } catch (error) {
+    const info = failureInfo(error);
+    await q(`UPDATE channels SET health_checked_at=now(),last_error_at=now(),last_error_code=$2,
+      last_error_reason=$3 WHERE id=$1`,[channel.id,info.code==='delivery_failed'?'check_failed':info.code,
+      info.code==='delivery_failed'?'Could not verify token. Retry the health check.':info.reason]);
+    res.status(502).json({ error:'Token check failed. See channel health for details.' });
+  }
 });
 
 /**
@@ -871,7 +934,9 @@ r.post('/channels/whatsapp/connect', requireOwner, async (req, res) => {
       `INSERT INTO channels (business_id, type, status, display_name, waba_id, phone_number_id, access_token, meta)
        VALUES ($1,'whatsapp','connected',$2,$3,$4,$5,$6)
        ON CONFLICT (business_id, type) DO UPDATE SET status='connected', display_name=EXCLUDED.display_name, waba_id=EXCLUDED.waba_id,
-         phone_number_id=EXCLUDED.phone_number_id, access_token=EXCLUDED.access_token, meta=EXCLUDED.meta
+         phone_number_id=EXCLUDED.phone_number_id, access_token=EXCLUDED.access_token, meta=EXCLUDED.meta,
+         token_expires_at=NULL,data_access_expires_at=NULL,health_checked_at=NULL,last_error_at=NULL,
+         last_error_code=NULL,last_error_reason=NULL,granted_permissions='{}'
        RETURNING id, type, status, display_name`,
       [req.businessId, info.display_phone_number, waba_id, phone_number_id, encryptedToken, { verified_name: info.verified_name, quality: info.quality_rating }]);
     res.json(ch);
@@ -913,7 +978,9 @@ r.post('/channels/pages/connect', requireOwner, async (req, res) => {
         `INSERT INTO channels (business_id, type, status, display_name, page_id, ig_user_id, access_token)
          VALUES ($1,$2,'connected',$3,$4,$5,$6)
          ON CONFLICT (business_id, type) DO UPDATE SET status='connected', display_name=EXCLUDED.display_name, page_id=EXCLUDED.page_id,
-           ig_user_id=EXCLUDED.ig_user_id, access_token=EXCLUDED.access_token
+           ig_user_id=EXCLUDED.ig_user_id, access_token=EXCLUDED.access_token,
+           token_expires_at=NULL,data_access_expires_at=NULL,health_checked_at=NULL,last_error_at=NULL,
+           last_error_code=NULL,last_error_reason=NULL,granted_permissions='{}'
          RETURNING id, type, status, display_name`,
         [req.businessId, type, display, page.id, page.instagram_business_account?.id || null, encryptedToken]));
     }

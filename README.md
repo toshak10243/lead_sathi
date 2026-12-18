@@ -121,6 +121,7 @@ Meta channel tokens and connector credentials are encrypted before storage; `/wi
 For detailed rollout steps and remaining limits, see [RELEASE_READINESS.md](RELEASE_READINESS.md).
 
 Customer export/deletion, retention settings, and the sensitive-data access matrix are documented in [PRIVACY_CONTROLS.md](PRIVACY_CONTROLS.md).
+Channel health checks, failed delivery reasons and inbound replay are documented in [CHANNEL_OPERATIONS.md](CHANNEL_OPERATIONS.md).
 
 ### Deployment and recovery
 
@@ -169,6 +170,9 @@ Set `ALERT_WEBHOOK_URL` to an operator-owned HTTPS endpoint to receive terminal 
 | GET/PUT | /api/knowledge | AI की जानकारी |
 | POST | /api/test-chat | बिना Meta के test |
 | GET | /api/channels | जुड़े हुए channels |
+| GET | /api/channels/operations | owner-only failed inbound jobs and recent failed messages |
+| POST | /api/channels/:type/check | owner-only Meta token health check |
+| POST | /api/channels/inbound/:id/replay | owner-only replay of a failed inbound job |
 | POST | /api/channels/whatsapp/connect | Embedded Signup का code |
 | POST | /api/channels/pages, /api/channels/pages/connect | Facebook page connect |
 | GET | /api/events | live updates (SSE) |

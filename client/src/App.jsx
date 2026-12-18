@@ -169,7 +169,7 @@ export default function App() {
           {selectedRoute === 'inbox' && <Inbox me={me} openId={openConv} setOpenId={setOpenConv} say={say} />}
           {selectedRoute === 'positive-customers' && <PositiveCustomers me={me} go={go} say={say} />}
           {selectedRoute === 'leads' && <Leads me={me} go={go} say={say} />}
-          {selectedRoute === 'channels' && <Channels me={me} say={say} />}
+          {selectedRoute === 'channels' && <Channels me={me} say={say} go={go} />}
           {selectedRoute === 'knowledge' && <Knowledge say={say} me={me} />}
           {selectedRoute === 'teams' && <Teams me={me} say={say} go={go} />}
           {selectedRoute === 'settings' && <Settings me={me} setMe={setMe} say={say} />}

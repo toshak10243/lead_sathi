@@ -3,6 +3,7 @@ import { analyzeIntentSignals, generateReply } from './ai.js';
 import * as meta from './meta.js';
 import { publish } from './events.js';
 import { notifyOwner } from './notify.js';
+import { failureInfo, recordChannelFailure, recordChannelSuccess } from './channel-health.js';
 import { settingsOf } from '../settings.js';
 import { fieldsFor } from '../fields.js';
 import { aiQueue } from './queue.js';
@@ -256,14 +257,14 @@ async function generateAndSend(conversationId, channel, followup) {
       if (reply && conv.channel_type !== 'leadform') {
         let delivery;
         try { delivery = await deliver(channel, conv, reply); }
-        catch { delivery = { status: 'failed', error: 'Message delivery failed. Check channel connection and messaging window.' }; }
+        catch (error) { delivery = { status:'failed', error:failureInfo(error).reason }; }
         if (delivery.status !== 'failed' && catalogSelection.length) {
           try {
             const mediaDelivery = await deliverCatalogMedia(channel, conv, catalogSelection, settings.media_catalog.share_prices);
             delivery = { ...delivery, media: mediaDelivery.media, error: mediaDelivery.error };
           } catch (error) {
             console.error('[media] catalog media delivery failed:', error.message);
-            delivery = { ...delivery, error: `Reply sent, but product media could not be sent: ${error.message}` };
+            delivery = { ...delivery, error:`Reply sent, but product media could not be sent: ${failureInfo(error).reason}` };
           }
         }
         saved = await saveMessage(conv.id, 'ai', reply, null, delivery, db);
@@ -296,7 +297,14 @@ export async function deliver(channel, conv, text) {
   if (!channel.access_token) throw new Error('Channel token missing');
   if (!conv.last_customer_at || Date.now()-new Date(conv.last_customer_at) >= 24*3600e3) throw new Error('Messaging window closed');
   const to = conv.external_id || (await one('SELECT external_id FROM contacts WHERE id=$1',[conv.contact_id]))?.external_id;
-  const result = conv.channel_type === 'whatsapp' ? await meta.sendWhatsAppText(channel,to,text) : await meta.sendPageMessage(channel,to,text);
+  let result;
+  try {
+    result = conv.channel_type === 'whatsapp' ? await meta.sendWhatsAppText(channel,to,text) : await meta.sendPageMessage(channel,to,text);
+    await recordChannelSuccess(conv.business_id,conv.channel_type);
+  } catch (error) {
+    await recordChannelFailure(conv.business_id,conv.channel_type,error).catch(() => {});
+    throw error;
+  }
   return { status: 'sent', providerId: result.messages?.[0]?.id || result.message_id || null };
 }
 
@@ -331,7 +339,8 @@ async function deliverCatalogMedia(channel, conv, selection, sharePrices) {
           caption, item_name: item.name, provider_id: result.messages?.[0]?.id || result.message_id || null,
         });
       } catch (error) {
-        errors.push(`${item.name}: ${error.message}`);
+        await recordChannelFailure(conv.business_id,conv.channel_type,error).catch(() => {});
+        errors.push(`${item.name}: ${failureInfo(error).reason}`);
       }
     }
   }

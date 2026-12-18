@@ -94,6 +94,13 @@ CREATE TABLE IF NOT EXISTS channels (
 CREATE INDEX IF NOT EXISTS channels_phone_idx ON channels(phone_number_id);
 CREATE INDEX IF NOT EXISTS channels_page_idx  ON channels(page_id);
 CREATE INDEX IF NOT EXISTS channels_ig_idx    ON channels(ig_user_id);
+ALTER TABLE channels ADD COLUMN IF NOT EXISTS health_checked_at timestamptz;
+ALTER TABLE channels ADD COLUMN IF NOT EXISTS last_success_at timestamptz;
+ALTER TABLE channels ADD COLUMN IF NOT EXISTS last_error_at timestamptz;
+ALTER TABLE channels ADD COLUMN IF NOT EXISTS last_error_code text;
+ALTER TABLE channels ADD COLUMN IF NOT EXISTS last_error_reason text;
+ALTER TABLE channels ADD COLUMN IF NOT EXISTS granted_permissions text[] NOT NULL DEFAULT '{}';
+ALTER TABLE channels ADD COLUMN IF NOT EXISTS data_access_expires_at timestamptz;
 
 -- Knowledge the AI answers from (price list, FAQ, offers)
 CREATE TABLE IF NOT EXISTS knowledge_base (
@@ -321,6 +328,7 @@ ALTER TABLE messages ADD COLUMN IF NOT EXISTS provider_id text;
 ALTER TABLE messages ADD COLUMN IF NOT EXISTS error text;
 ALTER TABLE messages ADD COLUMN IF NOT EXISTS media jsonb NOT NULL DEFAULT '[]';
 CREATE INDEX IF NOT EXISTS msg_provider_idx ON messages(provider_id) WHERE provider_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS messages_failed_created_idx ON messages(created_at DESC) WHERE status='failed';
 ALTER TABLE conversations ADD COLUMN IF NOT EXISTS automation_version int NOT NULL DEFAULT 0;
 
 CREATE TABLE IF NOT EXISTS inbound_jobs (
@@ -335,6 +343,9 @@ CREATE TABLE IF NOT EXISTS inbound_jobs (
   created_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS inbound_pending_idx ON inbound_jobs(next_attempt_at) WHERE status IN ('pending','processing');
+ALTER TABLE inbound_jobs ADD COLUMN IF NOT EXISTS business_id uuid REFERENCES businesses(id) ON DELETE SET NULL;
+ALTER TABLE inbound_jobs ADD COLUMN IF NOT EXISTS source_type text;
+CREATE INDEX IF NOT EXISTS inbound_failed_business_idx ON inbound_jobs(business_id, created_at DESC) WHERE status='failed';
 
 CREATE TABLE IF NOT EXISTS crm_connections (
   business_id uuid PRIMARY KEY REFERENCES businesses(id) ON DELETE CASCADE,
