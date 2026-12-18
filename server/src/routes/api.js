@@ -12,6 +12,7 @@ import { fieldsFor, presetKey } from '../fields.js';
 import bcrypt from 'bcryptjs';
 import { logAudit } from '../services/audit.js';
 import { normalizeIndianPhone, normalizeImportStatus, normalizeImportChannel } from '../lead-import.js';
+import { pageSize, searchText, likePattern, filterKey, encodeCursor, decodeCursor } from '../pagination.js';
 
 import { integrations } from './integrations.js';
 import { loadConnection,connectionTarget } from '../services/connectors.js';
@@ -37,8 +38,11 @@ const scopedConversation = (req, id) => one(
   assignedOnly(req) ? [id, req.businessId, req.user.uid] : [id, req.businessId],
 );
 
+const LEAD_RANK = "CASE c.tag WHEN 'hot' THEN 0 WHEN 'new' THEN 1 WHEN 'warm' THEN 2 ELSE 3 END";
 const CONV_SELECT = `
   SELECT c.id, c.channel_type, c.ai_enabled, c.tag, c.summary, c.lead_fields, c.owner_alert, c.ad_source,
+         ${LEAD_RANK} AS sort_rank,
+         to_char(c.last_message_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_at,
          c.assigned_to, assigned.name AS assigned_name,
          c.unread, c.last_message_at, c.created_at, c.crm_state,
          ct.name, ct.phone, (ct.external_id LIKE 'sample-%' OR ct.external_id LIKE 'test-%') AS is_test,
@@ -174,8 +178,8 @@ r.post('/team', requireOwner, validate(createTeamMemberSchema), async (req, res)
   const passwordHash = await bcrypt.hash(randomBytes(32).toString('hex'), 10);
   const member = await one(`INSERT INTO users
       (business_id,name,email,password_hash,role,phone,joining_date,account_status,
-         monthly_salary,monthly_incentive,monthly_deductions,invite_token_hash,invite_expires_at,invite_accepted)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,'pending',$8,$9,$10,$11,now()+interval '7 days',false)
+         monthly_salary,monthly_incentive,monthly_deductions,invite_token_hash,invite_expires_at,invite_accepted,email_verified_at)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,'pending',$8,$9,$10,$11,now()+interval '7 days',false,NULL)
     RETURNING id,name,email,phone,role,account_status,to_char(joining_date,'YYYY-MM-DD') AS joining_date,
       monthly_salary,monthly_incentive,monthly_deductions,invite_expires_at`,
   [req.businessId,name,email,passwordHash,role,phone,joining_date || null,monthly_salary,monthly_incentive,monthly_deductions,inviteHash(inviteToken)]);
@@ -434,13 +438,40 @@ r.get('/stats', async (req, res) => {
 
 // ---------- Conversations ----------
 r.get('/conversations', async (req, res) => {
-  const { tag } = req.query;
-  const values = [req.businessId];
-  const filters = ['c.business_id=$1'];
-  if (assignedOnly(req)) { values.push(req.user.uid); filters.push(`c.assigned_to=$${values.length}`); }
-  if (tag && tag !== 'all') { values.push(tag); filters.push(`c.tag=$${values.length}`); }
-  const rows = await many(`${CONV_SELECT} WHERE ${filters.join(' AND ')} ORDER BY c.last_message_at DESC LIMIT 1000`, values);
-  res.json(rows);
+  const tag = req.query.tag || 'all';
+  if (!['all','hot','new','warm','cold'].includes(tag)) return res.status(400).json({ error: 'Invalid lead status.' });
+  const qText = searchText(req.query.q);
+  const limit = pageSize(req.query.limit, 100);
+  const memberId = assignedOnly(req) ? req.user.uid : null;
+  const key = filterKey(['leads',tag,qText,memberId]);
+  const cursor = decodeCursor(req.query.cursor, key, true);
+  const values = [req.businessId,memberId,tag === 'all' ? null : tag,qText ? likePattern(qText) : null];
+  const where = `c.business_id=$1 AND ($2::uuid IS NULL OR c.assigned_to=$2)
+    AND ($3::text IS NULL OR c.tag=$3)
+    AND ($4::text IS NULL OR ct.name ILIKE $4 ESCAPE E'\\\\' OR ct.phone ILIKE $4 ESCAPE E'\\\\'
+      OR c.summary ILIKE $4 ESCAPE E'\\\\' OR c.lead_fields::text ILIKE $4 ESCAPE E'\\\\')`;
+  const pageValues = [...values];
+  let pageWhere = where;
+  if (cursor) {
+    pageValues.push(cursor.rank,cursor.at,cursor.id);
+    pageWhere += ` AND (${LEAD_RANK}>$5 OR (${LEAD_RANK}=$5 AND
+      (c.last_message_at,c.id)<($6::timestamptz,$7::uuid)))`;
+  }
+  pageValues.push(limit+1);
+  const [rows, totalRow, grouped] = await Promise.all([
+    many(`${CONV_SELECT} WHERE ${pageWhere} ORDER BY sort_rank ASC,c.last_message_at DESC,c.id DESC
+      LIMIT $${pageValues.length}`, pageValues),
+    one(`SELECT count(*)::int AS n FROM conversations c JOIN contacts ct ON ct.id=c.contact_id
+      WHERE ${where}`, values),
+    many(`SELECT tag,count(*)::int AS n FROM conversations c
+      WHERE c.business_id=$1 AND ($2::uuid IS NULL OR c.assigned_to=$2) GROUP BY tag`, [req.businessId,memberId]),
+  ]);
+  const items = rows.slice(0,limit);
+  const last = items.at(-1);
+  const counts = { all:0,hot:0,new:0,warm:0,cold:0 };
+  for (const row of grouped) { counts[row.tag]=row.n; counts.all+=row.n; }
+  res.json({ items, total:totalRow.n, counts, nextCursor:rows.length>limit
+    ? encodeCursor({ at:last.cursor_at,id:last.id,rank:last.sort_rank,filter:key }) : null });
 });
 
 r.get('/conversations/:id', async (req, res) => {
@@ -448,8 +479,15 @@ r.get('/conversations/:id', async (req, res) => {
     assignedOnly(req) ? [req.params.id,req.businessId,req.user.uid] : [req.params.id,req.businessId]);
   if (!conv) return res.sendStatus(404);
   const messages = await many(`SELECT id, sender, body, status, error, media, created_at FROM messages WHERE conversation_id = $1 ORDER BY created_at`, [conv.id]);
-  await q(`UPDATE conversations SET unread = false WHERE id = $1`, [conv.id]);
   res.json({ ...conv, messages });
+});
+
+r.post('/conversations/:id/read', async (req, res) => {
+  const conv = await scopedConversation(req, req.params.id);
+  if (!conv) return res.sendStatus(404);
+  const changed = await one('UPDATE conversations SET unread=false WHERE id=$1 AND business_id=$2 AND unread=true RETURNING id', [conv.id, req.businessId]);
+  if (changed) publish(req.businessId, 'conversation', { conversationId: conv.id });
+  res.sendStatus(204);
 });
 
 import {
@@ -610,25 +648,70 @@ r.get('/positive-customers/count', async (req, res) => {
 });
 
 r.get('/positive-customers', async (req, res) => {
-  const themeId = typeof req.query.theme === 'string' && req.query.theme !== 'all' ? req.query.theme : null;
-  const rows = await many(`SELECT s.id, s.conversation_id, s.theme_id, s.theme_name, s.reason, s.confidence,
-      s.trigger_message, s.score, (SELECT sum(theme_score)::int FROM
-        (SELECT max(s2.score) AS theme_score FROM positive_customer_signals s2
-          WHERE s2.business_id=s.business_id AND s2.conversation_id=s.conversation_id
-          GROUP BY s2.theme_id) scored) AS total_score,
-      s.status, s.assigned_to, u.name AS assigned_name, s.detected_at,
-      c.channel_type AS channel, ct.name, ct.phone
-    FROM positive_customer_signals s
+  const theme = req.query.theme || 'all';
+  const status = req.query.status || 'all';
+  const scoreFilter = req.query.score || 'all';
+  if (typeof theme !== 'string' || (theme !== 'all' && !/^[a-z0-9][a-z0-9-]{0,59}$/.test(theme)) ||
+    !['all','new','done','booked','not_interested'].includes(status) || !['all','positive'].includes(scoreFilter)) {
+    return res.status(400).json({ error: 'Invalid positive customer filter.' });
+  }
+  const qText = searchText(req.query.q);
+  const limit = pageSize(req.query.limit, 25, 100);
+  const memberId = assignedOnly(req) ? req.user.uid : null;
+  const business = await one('SELECT settings FROM businesses WHERE id=$1', [req.businessId]);
+  const threshold = settingsOf(business).positive_customers.positive_score_threshold;
+  const key = filterKey(['positive-customers',theme,status,scoreFilter,qText,memberId,threshold]);
+  const cursor = decodeCursor(req.query.cursor, key);
+  const cte = `WITH theme_scores AS (
+      SELECT conversation_id,theme_id,max(score) AS theme_score FROM positive_customer_signals
+      WHERE business_id=$1 GROUP BY conversation_id,theme_id
+    ), scores AS (
+      SELECT conversation_id,sum(theme_score)::int AS total_score FROM theme_scores GROUP BY conversation_id
+    )`;
+  const from = `FROM positive_customer_signals s
     JOIN conversations c ON c.id=s.conversation_id AND c.business_id=s.business_id
     JOIN contacts ct ON ct.id=c.contact_id
-    LEFT JOIN users u ON u.id=s.assigned_to AND u.business_id=s.business_id
-    WHERE s.business_id=$1 AND ($2::uuid IS NULL OR (s.assigned_to=$2 AND c.assigned_to=$2))
-      ${themeId ? 'AND s.theme_id=$3' : ''}
-    ORDER BY s.detected_at DESC`,
-  themeId
-    ? [req.businessId,assignedOnly(req) ? req.user.uid : null,themeId]
-    : [req.businessId,assignedOnly(req) ? req.user.uid : null]);
-  res.json(rows);
+    JOIN scores sc ON sc.conversation_id=s.conversation_id`;
+  const scope = `s.business_id=$1 AND ($2::uuid IS NULL OR (s.assigned_to=$2 AND c.assigned_to=$2))`;
+  const where = `${scope} AND ($3::text IS NULL OR s.theme_id=$3)
+    AND ($4::text IS NULL OR s.status=$4)
+    AND ($5::boolean=false OR sc.total_score >= $6)
+    AND ($7::text IS NULL OR ct.name ILIKE $7 ESCAPE E'\\\\' OR ct.phone ILIKE $7 ESCAPE E'\\\\'
+      OR s.reason ILIKE $7 ESCAPE E'\\\\' OR s.trigger_message ILIKE $7 ESCAPE E'\\\\'
+      OR s.theme_name ILIKE $7 ESCAPE E'\\\\')`;
+  const values = [req.businessId,memberId,theme === 'all' ? null : theme,
+    status === 'all' ? null : status,scoreFilter === 'positive',threshold,qText ? likePattern(qText) : null];
+  const pageValues = [...values];
+  let pageWhere = where;
+  if (cursor) {
+    pageValues.push(cursor.at,cursor.id);
+    pageWhere += ` AND (s.detected_at,s.id)<($8::timestamptz,$9::uuid)`;
+  }
+  pageValues.push(limit+1);
+  const [rows,totalRow,groups] = await Promise.all([
+    many(`${cte} SELECT s.id,s.conversation_id,s.theme_id,s.theme_name,s.reason,s.confidence,
+      s.trigger_message,s.score,sc.total_score,s.status,s.assigned_to,u.name AS assigned_name,
+      s.detected_at,to_char(s.detected_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_at,
+      c.channel_type AS channel,ct.name,ct.phone ${from}
+      LEFT JOIN users u ON u.id=s.assigned_to AND u.business_id=s.business_id
+      WHERE ${pageWhere} ORDER BY s.detected_at DESC,s.id DESC LIMIT $${pageValues.length}`,pageValues),
+    one(`${cte} SELECT count(*)::int AS n ${from} WHERE ${where}`,values),
+    many(`${cte} SELECT s.status,s.theme_id,count(*)::int AS n,
+      count(*) FILTER (WHERE sc.total_score >= $3)::int AS positive_n
+      ${from} WHERE ${scope} GROUP BY s.status,s.theme_id`,
+    [req.businessId,memberId,threshold]),
+  ]);
+  const items = rows.slice(0,limit);
+  const last = items.at(-1);
+  const counts = { all:0,new:0,positive:0,themes:{} };
+  for (const group of groups) {
+    counts.all+=group.n;
+    if (group.status === 'new') counts.new+=group.n;
+    counts.positive+=group.positive_n;
+    counts.themes[group.theme_id]=(counts.themes[group.theme_id] || 0)+group.n;
+  }
+  res.json({ items,total:totalRow.n,counts,nextCursor:rows.length>limit
+    ? encodeCursor({ at:last.cursor_at,id:last.id,filter:key }) : null });
 });
 
 r.patch('/positive-customers/:id', validate(updatePositiveCustomerSchema), async (req, res) => {

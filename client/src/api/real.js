@@ -1,7 +1,9 @@
 // Talks to the Node/Postgres backend in /server.
 // On live domain (lead-sarthi.digiinksolutions.com), relative calls like '/api/...' work directly with Nginx.
 const BASE = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
-let token = sessionStorage.getItem('ls_token'); try { localStorage.removeItem('ls_token'); } catch {}
+// Sessions live only in an HttpOnly cookie; clear tokens saved by older versions.
+try { sessionStorage.removeItem('ls_token'); localStorage.removeItem('ls_token'); } catch {}
+let currentRole = null;
 const listeners = {};
 let es = null;
 
@@ -9,10 +11,11 @@ async function call(path, { method = 'GET', body } = {}) {
   const res = await fetch(BASE + path, {
     method,
     cache: 'no-store',
-    headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json', ...(method !== 'GET' ? { 'X-Requested-With': 'XMLHttpRequest' } : {}) },
     body: body ? JSON.stringify(body) : undefined,
   });
-  if (res.status === 401 && path.startsWith('/api')) { logout(); location.reload(); }
+  if (res.status === 401 && path.startsWith('/api')) { currentRole = null; es?.close(); es = null; location.reload(); }
   if (res.status === 204) return null;
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || `Error ${res.status}`);
@@ -25,10 +28,11 @@ async function upload(path, file) {
   const res = await fetch(BASE + path, {
     method: 'POST',
     cache: 'no-store',
-    headers: token ? { Authorization: `Bearer ${token}` } : {},
+    credentials: 'include',
+    headers: { 'X-Requested-With': 'XMLHttpRequest' },
     body: form,
   });
-  if (res.status === 401) { logout(); location.reload(); }
+  if (res.status === 401) { currentRole = null; es?.close(); es = null; location.reload(); }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || `Upload failed (${res.status})`);
   return data;
@@ -43,38 +47,43 @@ const mapConv = c => ({
 });
 
 function connectEvents() {
-  if (es || !token) return;
-  try {
-    const encoded = token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
-    const payload = JSON.parse(atob(encoded.padEnd(Math.ceil(encoded.length / 4) * 4, '=')));
-    if (!['owner','manager'].includes(payload.role)) return;
-  } catch {
-    return;
-  }
-  es = new EventSource(`${BASE}/api/events?token=${encodeURIComponent(token)}`);
+  if (es || !['owner','manager'].includes(currentRole)) return;
+  es = new EventSource(`${BASE}/api/events`, { withCredentials: true });
   for (const type of ['message', 'conversation', 'typing', 'notification', 'ai-status', 'positive-customer', 'call-log']) {
     es.addEventListener(type, e => (listeners[type] || []).forEach(fn => fn(JSON.parse(e.data))));
   }
 }
 
-function logout() { token = null; sessionStorage.removeItem('ls_token'); es?.close(); es = null; }
+async function logout() {
+  await call('/auth/logout', { method: 'POST' });
+  currentRole = null; es?.close(); es = null;
+}
 
 export const realApi = {
   mode: 'real',
-  isLoggedIn: () => !!token,
+  isLoggedIn: () => false,
+  async session() {
+    try {
+      const result = await call('/auth/session');
+      currentRole = result.user.role;
+      return true;
+    } catch { return false; }
+  },
   async login(email, password) {
     const r = await call('/auth/login', { method: 'POST', body: { email, password } });
-    token = r.token; sessionStorage.setItem('ls_token', token); return r.user;
+    currentRole = r.user.role; return r.user;
   },
-  async signup(payload) {
-    const r = await call('/auth/signup', { method: 'POST', body: payload });
-    token = r.token; sessionStorage.setItem('ls_token', token); return r.user;
-  },
+  signup: payload => call('/auth/signup', { method: 'POST', body: payload }),
+  verifyEmail: token => call('/auth/verify-email', { method: 'POST', body: { token } }).then(r => { currentRole = r.user.role; return r.user; }),
+  resendVerification: email => call('/auth/resend-verification', { method: 'POST', body: { email } }),
+  forgotPassword: email => call('/auth/forgot-password', { method: 'POST', body: { email } }),
+  resetPassword: (token, password) => call('/auth/reset-password', { method: 'POST', body: { token, password } }),
   async inviteInfo(inviteToken) {
     const res = await fetch(`${BASE}/auth/invite/lookup`, {
       method: 'POST',
       cache: 'no-store',
-      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
       body: JSON.stringify({ token: inviteToken }),
     });
     const data = await res.json().catch(() => ({}));
@@ -82,8 +91,7 @@ export const realApi = {
     return data;
   },
   async acceptInvite(inviteToken, password) {
-    const r = await call('/auth/invite', { method: 'POST', body: { token: inviteToken, password } });
-    token = r.token; sessionStorage.setItem('ls_token', token); return r.user;
+    return call('/auth/invite', { method: 'POST', body: { token: inviteToken, password } });
   },
   logout,
   me: () => call('/api/me'),
@@ -98,8 +106,18 @@ export const realApi = {
       funnel: { inquiries: s.total, qualified: s.qualified, hot: s.hot, visits: s.visits },
     };
   },
-  conversations: async tag => (await call(`/api/conversations?tag=${tag || 'all'}`)).map(mapConv),
-  conversation: async id => mapConv(await call(`/api/conversations/${id}`)),
+  conversations: async tag => (await call(`/api/conversations?tag=${encodeURIComponent(tag || 'all')}&limit=1000`)).items.map(mapConv),
+  leadPage: async ({ tag = 'all', q = '', limit = 25, cursor } = {}) => {
+    const params = new URLSearchParams({ tag, q, limit: String(limit) });
+    if (cursor) params.set('cursor', cursor);
+    const result = await call(`/api/conversations?${params}`);
+    return { ...result, items: result.items.map(mapConv) };
+  },
+  conversation: async id => {
+    const conv = await call(`/api/conversations/${id}`);
+    await call(`/api/conversations/${id}/read`, { method: 'POST' });
+    return mapConv({ ...conv, unread: false });
+  },
   callLogs: (id, offset = 0) => call(`/api/conversations/${id}/calls?offset=${offset}`),
   createCallLog: (id, via) => call(`/api/conversations/${id}/calls`, { method: 'POST', body: { via } }),
   updateCallLog: (id, body) => call(`/api/calls/${id}`, { method: 'PATCH', body }),
@@ -125,7 +143,12 @@ export const realApi = {
   deleteCatalogMedia: (itemId, mediaId) => call(`/api/media/products/${itemId}/media/${mediaId}`, { method: 'DELETE' }),
   team: (month = new Date().toISOString().slice(0, 7)) => call(`/api/team?month=${encodeURIComponent(month)}`),
   positiveCustomerCount: () => call('/api/positive-customers/count'),
-  positiveCustomers: () => call('/api/positive-customers'),
+  positiveCustomers: async () => (await call('/api/positive-customers?limit=100')).items,
+  positiveCustomerPage: ({ theme = 'all', status = 'all', score = 'all', q = '', limit = 25, cursor } = {}) => {
+    const params = new URLSearchParams({ theme, status, score, q, limit: String(limit) });
+    if (cursor) params.set('cursor', cursor);
+    return call(`/api/positive-customers?${params}`);
+  },
   updatePositiveCustomer: (id, body) => call(`/api/positive-customers/${id}`, { method: 'PATCH', body }),
   addMember: m => call('/api/team', { method: 'POST', body: m }),
   updateTeamMember: (id, body) => call(`/api/team/${id}`, { method: 'PATCH', body }),
@@ -133,7 +156,7 @@ export const realApi = {
   updateSalaryPayment: (id, body) => call(`/api/team/${id}/payment`, { method: 'PUT', body }),
   async exportTeamPayroll(month) {
     const res = await fetch(`${BASE}/api/team/payroll.csv?month=${encodeURIComponent(month)}`, {
-      cache: 'no-store', headers: { Authorization: `Bearer ${token}` },
+      cache: 'no-store', credentials: 'include',
     });
     if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'Payroll export failed');
     const url = URL.createObjectURL(await res.blob());
@@ -142,7 +165,7 @@ export const realApi = {
   },
   removeMember: id => call(`/api/team/${id}`, { method: 'DELETE' }),
   async exportCsv() {
-    const res = await fetch(`${BASE}/api/export.csv`, { cache: 'no-store', headers: { Authorization: `Bearer ${token}` } });
+    const res = await fetch(`${BASE}/api/export.csv`, { cache: 'no-store', credentials: 'include' });
     if (!res.ok) throw new Error('Export failed');
     const url = URL.createObjectURL(await res.blob());
     const a = Object.assign(document.createElement('a'), { href: url, download: 'leads.csv' });

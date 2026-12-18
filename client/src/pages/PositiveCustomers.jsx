@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { api } from '../api/index.js';
 import { Icon, timeAgo } from '../components/ui.jsx';
 import { CallButton } from '../components/CallControls.jsx';
@@ -19,41 +19,49 @@ export default function PositiveCustomers({ me, go, say }) {
   const [theme, setTheme] = useState('all');
   const [status, setStatus] = useState('all');
   const [scoreFilter, setScoreFilter] = useState('all');
+  const [q, setQ] = useState('');
+  const [debouncedQ, setDebouncedQ] = useState('');
+  const [pageSize, setPageSize] = useState(25);
+  const [page, setPage] = useState(1);
+  const [cursors, setCursors] = useState([null]);
+  const [nextCursor, setNextCursor] = useState(null);
+  const [total, setTotal] = useState(0);
+  const [counts, setCounts] = useState({ all: 0, new: 0, positive: 0, themes: {} });
+  const [refreshVersion, setRefreshVersion] = useState(0);
   const [busyId, setBusyId] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const themes = me?.business?.settings?.positive_customers?.themes.filter(item => item.enabled) || [];
   const threshold = me?.business?.settings?.positive_customers?.positive_score_threshold ?? 50;
 
-  const refresh = useCallback(async () => {
-    try {
-      const rows = await api.positiveCustomers();
-      setItems(rows);
-      setError('');
-    } catch (e) {
-      setError(e.message);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  const resetPaging = useCallback(() => { setPage(1); setCursors([null]); }, []);
+  const refresh = useCallback(() => { resetPaging(); setRefreshVersion(version => version + 1); }, [resetPaging]);
+  useEffect(() => { const timer = setTimeout(() => setDebouncedQ(q), 250); return () => clearTimeout(timer); }, [q]);
+  useEffect(() => {
+    let active = true;
+    setLoading(true); setItems([]);
+    api.positiveCustomerPage({ theme, status, score: scoreFilter, q: debouncedQ, limit: pageSize, cursor: cursors[page - 1] })
+      .then(result => {
+        if (!active) return;
+        setItems(result.items); setTotal(result.total); setCounts(result.counts);
+        setNextCursor(result.nextCursor); setError(''); setLoading(false);
+      }).catch(error => { if (active) { setError(error.message); setLoading(false); } });
+    return () => { active = false; };
+  }, [theme, status, scoreFilter, debouncedQ, pageSize, page, cursors, refreshVersion]);
 
   useEffect(() => {
-    refresh();
     api.team().then(setTeam).catch(e => setError(e.message));
     return api.on('positive-customer', refresh);
   }, [refresh]);
 
-  const visible = useMemo(() => items.filter(item =>
-    (theme === 'all' || item.theme_id === theme) && (status === 'all' || item.status === status) &&
-    (scoreFilter === 'all' || item.total_score >= threshold)
-  ), [items, theme, status, scoreFilter, threshold]);
-  const newCount = items.filter(item => item.status === 'new').length;
-  const positiveCount = items.filter(item => item.total_score >= threshold).length;
+  const visible = items;
+  const newCount = counts.new;
+  const positiveCount = counts.positive;
   const update = async (item, changes) => {
     setBusyId(item.id);
     try {
       await api.updatePositiveCustomer(item.id, changes);
-      await refresh();
+      refresh();
       if (changes.theme_id) say('Customer moved to the selected theme');
     } catch (e) {
       say(e.message);
@@ -66,24 +74,25 @@ export default function PositiveCustomers({ me, go, say }) {
     <div className="page positive-page">
       <div className="positive-toolbar">
         <div className="positive-themes" role="tablist" aria-label="Intent themes">
-          <button className="btn" aria-pressed={theme === 'all'} onClick={() => setTheme('all')}>All <span>{items.length}</span></button>
+          <button className="btn" aria-pressed={theme === 'all'} onClick={() => { setTheme('all'); resetPaging(); }}>All <span>{counts.all}</span></button>
           {themes.map(item => (
-            <button key={item.id} className="btn" aria-pressed={theme === item.id} onClick={() => setTheme(item.id)}>
-              {item.name} <span>{items.filter(signal => signal.theme_id === item.id).length}</span>
+            <button key={item.id} className="btn" aria-pressed={theme === item.id} onClick={() => { setTheme(item.id); resetPaging(); }}>
+              {item.name} <span>{counts.themes[item.id] || 0}</span>
             </button>
           ))}
         </div>
         <div className="positive-status-filter" role="group" aria-label="Filter by status">
-          {STATUSES.map(([key, label]) => <button key={key} aria-pressed={status === key} onClick={() => setStatus(key)}>{label}</button>)}
+          {STATUSES.map(([key, label]) => <button key={key} aria-pressed={status === key} onClick={() => { setStatus(key); resetPaging(); }}>{label}</button>)}
         </div>
         <div className="positive-status-filter" role="group" aria-label="Filter by score">
-          <button aria-pressed={scoreFilter === 'all'} onClick={() => setScoreFilter('all')}>All signals</button>
-          <button aria-pressed={scoreFilter === 'positive'} onClick={() => setScoreFilter('positive')}>Positive only</button>
+          <button aria-pressed={scoreFilter === 'all'} onClick={() => { setScoreFilter('all'); resetPaging(); }}>All signals</button>
+          <button aria-pressed={scoreFilter === 'positive'} onClick={() => { setScoreFilter('positive'); resetPaging(); }}>Positive only</button>
         </div>
+        <label className="search"><Icon name="search" /><span className="sr">Search customers</span><input value={q} maxLength={120} placeholder="Search name, phone or message" onChange={event => { setQ(event.target.value); resetPaging(); }} /></label>
       </div>
 
       <div className="positive-summary">
-        <span><b>{visible.length}</b> {visible.length === 1 ? 'customer' : 'customers'}</span>
+        <span><b>{total}</b> {total === 1 ? 'customer' : 'customers'}</span>
         <span className="muted">{newCount} new · {positiveCount} positive · score threshold {threshold}</span>
       </div>
 
@@ -143,6 +152,12 @@ export default function PositiveCustomers({ me, go, say }) {
               </article>
             ))}
           </div>}
+      <div className="leads-table-controls">
+        <label>Rows <select className="select" value={pageSize} onChange={event => { setPageSize(Number(event.target.value)); resetPaging(); }}><option value={25}>25</option><option value={50}>50</option><option value={100}>100</option></select></label>
+        <span className="leads-page-count">{total ? `${(page - 1) * pageSize + 1}–${Math.min((page - 1) * pageSize + items.length, total)} of ${total}` : '0 customers'}</span>
+        <button className="btn sm" disabled={page === 1 || loading} onClick={() => setPage(page - 1)}>Previous</button>
+        <button className="btn sm" disabled={!nextCursor || loading} onClick={() => { setCursors([...cursors.slice(0, page), nextCursor]); setPage(page + 1); }}>Next</button>
+      </div>
     </div>
   );
 }

@@ -152,7 +152,7 @@ export const validate = (schema) => (req, res, next) => {
 export const loginSchema = z.object({
   body: z.object({
     email: z.string().email('Invalid email address').trim().toLowerCase(),
-    password: z.string().min(1, 'Password is required'),
+    password: z.string().min(1, 'Password is required').max(200),
   }),
 });
 
@@ -161,10 +161,23 @@ export const signupSchema = z.object({
     name: z.string().trim().max(100).optional(),
     businessName: z.string().min(2, 'Business name must be at least 2 characters').trim(),
     email: z.string().email('Invalid email address').trim().toLowerCase(),
-    password: z.string().min(6, 'Password must be at least 6 characters'),
+    password: z.string().min(8, 'Password must be at least 8 characters').max(200),
     industry: z.string().optional(),
     city: z.string().optional(),
     phone: z.string().trim().max(30).optional(),
+  }),
+});
+
+export const accountEmailSchema = z.object({
+  body: z.object({ email: z.string().email('Invalid email address').trim().toLowerCase() }),
+});
+export const accountTokenSchema = z.object({
+  body: z.object({ token: z.string().min(32).max(200) }),
+});
+export const resetPasswordSchema = z.object({
+  body: z.object({
+    token: z.string().min(32).max(200),
+    password: z.string().min(8, 'Password must be at least 8 characters').max(200),
   }),
 });
 

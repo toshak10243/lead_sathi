@@ -7,17 +7,18 @@ import webhooks, { processMetaBody } from './routes/webhooks.js';
 import { crmCallbacks } from './routes/integrations.js';
 import { startInboundWorker } from './services/inbound.js';
 import { startIntentWorker } from './services/intent-jobs.js';
-import auth from './routes/auth.js';
+import auth, { browserWriteGuard } from './routes/auth.js';
 import api from './routes/api.js';
 import widget from './routes/widget.js';
 import { startFollowups } from './services/followups.js';
+import { startJobAlerts } from './services/job-alerts.js';
 
 import helmet from 'helmet';
 import { logger, requestLogger } from './services/logger.js';
 import { pool } from './db.js';
 import { aiQueue } from './services/queue.js';
 import { startCrmWorker } from './services/crm.js';
-import { apiLimiter, authLimiter, publicLimiter } from './middleware/rateLimiter.js';
+import { apiLimiter, publicLimiter } from './middleware/rateLimiter.js';
 
 const app = express();
 const dir = path.dirname(fileURLToPath(import.meta.url));
@@ -44,8 +45,8 @@ app.use('/widget', cors(), publicLimiter, widget);                          // p
 app.use('/widget.js', cors(), express.static(path.join(dir, '../public/widget.js')));
 app.use('/webhooks/crm', publicLimiter, crmCallbacks);
 app.use('/webhooks', publicLimiter, webhooks);                              // public: Meta only (signature checked)
-app.use('/auth', cors({ origin: config.clientUrl, credentials: true }), authLimiter, auth);
-app.use('/api', cors({ origin: config.clientUrl, credentials: true }), apiLimiter, api);
+app.use('/auth', cors({ origin: config.clientUrl, credentials: true }), browserWriteGuard, auth);
+app.use('/api', cors({ origin: config.clientUrl, credentials: true }), apiLimiter, browserWriteGuard, api);
 
 
 
@@ -93,13 +94,14 @@ const stopInbound = process.env.NODE_ENV === 'test' ? () => {} : startInboundWor
 const stopIntent = process.env.NODE_ENV === 'test' ? () => {} : startIntentWorker();
 const stopCrm = process.env.NODE_ENV === 'test' ? () => {} : startCrmWorker();
 const stopFollowups = process.env.NODE_ENV === 'test' ? () => {} : startFollowups();
+const stopJobAlerts = process.env.NODE_ENV === 'test' ? () => {} : startJobAlerts();
 export const server = app.listen(config.port, () => {
   logger.info(`LeadSathi Enterprise Server live on port :${config.port}`);
   logger.info(`Meta webhook URL → ${config.publicUrl}/webhooks/meta`);
 });
 
 async function shutdown() {
-  stopInbound(); stopIntent(); stopCrm(); stopFollowups();
+  stopInbound(); stopIntent(); stopCrm(); stopFollowups(); stopJobAlerts();
   server.close();
   await pool.end();
   process.exit(0);

@@ -13,15 +13,21 @@ let pool, server, crm, agent, intentJobs, base, token, businessId, userId;
 const originalFetch = global.fetch;
 let aiResponse = {reply:'Please share your budget.',lead:{},tag:'warm',summary:'Inquiry',owner_alert:''};
 let blockGeneration;
+const accountEmails = [];
 before(async () => {
   await admin.connect();
   await admin.query(`CREATE SCHEMA ${schema}`);
   process.env.PGOPTIONS = `-c search_path=${schema},public`;
   process.env.NODE_ENV='test'; process.env.PORT='0';
   process.env.GEMINI_API_KEY='test-key-never-sent-outside'; process.env.ANTHROPIC_API_KEY='';
+  process.env.RESEND_API_KEY='test-email-key'; process.env.EMAIL_FROM='LeadSathi <accounts@example.test>';
   process.env.SUPABASE_URL='https://storage.example.test';
   process.env.SUPABASE_SERVICE_ROLE_KEY='test-storage-key';
   global.fetch = async (url,options) => {
+    if (String(url) === 'https://api.resend.com/emails') {
+      accountEmails.push(JSON.parse(options.body));
+      return new Response(JSON.stringify({id:randomUUID()}),{status:200});
+    }
     if (String(url).startsWith('https://generativelanguage.googleapis.com/')) {
       if (blockGeneration) await blockGeneration();
       return new Response(JSON.stringify({candidates:[{content:{parts:[{text:JSON.stringify(aiResponse)}]}}]}),{status:200});
@@ -43,9 +49,17 @@ after(async () => {
   if(admin._connected) { await admin.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`); await admin.end(); }
 });
 async function request(path,{method='GET',body,auth=token}={}) {
-  const res=await originalFetch(base+path,{method,headers:{'Content-Type':'application/json',...(auth?{Authorization:`Bearer ${auth}`}:{})},body:body?JSON.stringify(body):undefined});
+  const res=await originalFetch(base+path,{method,headers:{'Content-Type':'application/json','X-Requested-With':'XMLHttpRequest',...(auth?{Authorization:`Bearer ${auth}`}:{})},body:body?JSON.stringify(body):undefined});
   const data=await res.json().catch(()=>null);
-  return {status:res.status,data};
+  return {status:res.status,data,cookie:res.headers.get('set-cookie')};
+}
+function jwtFromCookie(result) { return result.cookie?.match(/ls_session=([^;]+)/)?.[1]; }
+async function verifyFromEmail(email) {
+  const mail=accountEmails.findLast(message=>message.to.includes(email) && message.subject.includes('Verify'));
+  assert.ok(mail,`No verification email for ${email}`);
+  const link=mail.text.match(/https?:\/\/\S+/)?.[0];
+  const verificationToken=new URL(link).hash.slice('#verify='.length);
+  return request('/auth/verify-email',{method:'POST',auth:null,body:{token:verificationToken}});
 }
 test('sales pilot reliability',async t => {
   await t.test('startup, ready probe and validation return controlled responses',async()=>{
@@ -55,11 +69,37 @@ test('sales pilot reliability',async t => {
   });
   await t.test('signup keeps phone and creates all business records',async()=>{
     const result=await request('/auth/signup',{method:'POST',body:{businessName:'Pilot Builder',name:'',email:'owner@example.test',password:'test-pass-123',phone:'919876543210',industry:'real estate'}});
-    assert.equal(result.status,200); token=result.data.token; userId=result.data.user.id;
+    assert.equal(result.status,201); assert.equal(result.data.verification_required,true);
+    assert.equal((await request('/auth/login',{method:'POST',auth:null,body:{email:'owner@example.test',password:'test-pass-123'}})).status,403);
+    const verified=await verifyFromEmail('owner@example.test');
+    assert.equal(verified.status,200); token=jwtFromCookie(verified); userId=verified.data.user.id;
+    assert.ok(token);
+    assert.equal((await verifyFromEmail('owner@example.test')).status,400);
+    assert.equal((await request('/auth/session',{auth:null})).status,401);
+    assert.equal((await originalFetch(base+'/auth/session',{headers:{Cookie:`ls_session=${token}`}})).status,200);
+    assert.equal((await request('/api/events?token='+token,{auth:null})).status,401);
     const me=await request('/api/me'); businessId=me.data.business.id;
     assert.equal(me.data.business.owner_phone,'919876543210');
     assert.equal(me.data.setup.knowledge,false);
     await pool.query("UPDATE businesses SET settings=$2 WHERE id=$1",[businessId,{ai:{reply_delay_sec:0},integrations:{webhook_url:'https://crm.example/bridge'}}]);
+  });
+  await t.test('terminal job alerts send once, then rearm after recovery',async()=>{
+    const {pollJobAlerts}=await import('../src/services/job-alerts.js');
+    const fingerprint=randomUUID();
+    const inserted=(await pool.query(`INSERT INTO inbound_jobs(fingerprint,body,status)
+      VALUES ($1,'{}','failed') RETURNING id`,[fingerprint])).rows[0];
+    const sent=[];
+    const send=async (_url, options) => { sent.push(JSON.parse(options.body)); return {ok:true}; };
+    await pollJobAlerts(send,'https://alerts.example.test/hook');
+    await pollJobAlerts(send,'https://alerts.example.test/hook');
+    assert.deepEqual(sent.map(item=>item.job_type),['inbound']);
+    assert.equal(sent[0].failed_count,1);
+    await pool.query("UPDATE inbound_jobs SET status='done' WHERE id=$1",[inserted.id]);
+    await pollJobAlerts(send,'https://alerts.example.test/hook');
+    await pool.query("UPDATE inbound_jobs SET status='failed' WHERE id=$1",[inserted.id]);
+    await pollJobAlerts(send,'https://alerts.example.test/hook');
+    assert.equal(sent.length,2);
+    await pool.query('DELETE FROM inbound_jobs WHERE id=$1',[inserted.id]);
   });
   await t.test('CSV imports normalize phones, skip invalid and duplicate rows, and update leads',async()=>{
     const first=await request('/api/leads/import',{method:'POST',body:{duplicateMode:'skip',rows:[
@@ -181,7 +221,7 @@ test('sales pilot reliability',async t => {
     assert.equal(managerInfo.data.email,'manager@example.test');
     const managerAccept=await request('/auth/invite',{method:'POST',auth:null,body:{token:managerInvite.data.inviteToken,password:'manager-pass-123'}});
     assert.equal(managerAccept.status,200);
-    const managerToken=managerAccept.data.token;
+    const managerToken=jwtFromCookie(await verifyFromEmail('manager@example.test'));
     const managerList=await request('/api/team?month=2026-12',{auth:managerToken});
     const managerRow=managerList.data.find(member=>member.id===managerInvite.data.id);
     assert.equal(managerRow.monthly_salary,undefined);
@@ -211,25 +251,27 @@ test('sales pilot reliability',async t => {
     assert.equal(salesInvite.status,201);
     const salesAccept=await request('/auth/invite',{method:'POST',auth:null,body:{token:salesInvite.data.inviteToken,password:'sales-pass-123'}});
     assert.equal(salesAccept.status,200);
-    const salesToken=salesAccept.data.token;
+    const salesToken=jwtFromCookie(await verifyFromEmail('sales@example.test'));
     assert.equal((await request('/auth/login',{method:'POST',auth:null,body:{email:'sales@example.test',password:'sales-pass-123'}})).status,200);
     assert.equal((await request('/api/team',{auth:salesToken})).status,403);
     assert.equal((await request('/api/channels',{auth:salesToken})).status,403);
     assert.equal((await request('/api/settings',{method:'PUT',auth:salesToken,body:{name:'Forbidden'}})).status,403);
     assert.deepEqual((await request('/api/me',{auth:salesToken})).data.business.settings,{});
-    assert.equal((await request('/api/conversations',{auth:salesToken})).data.some(conv=>conv.id===teamConversation),false);
+    assert.equal((await request('/api/conversations',{auth:salesToken})).data.items.some(conv=>conv.id===teamConversation),false);
     assert.equal((await request(`/api/conversations/${teamConversation}`,{auth:salesToken})).status,404);
     assert.equal((await request(`/api/conversations/${teamConversation}`,{method:'PATCH',auth:salesToken,body:{assigned_to:salesInvite.data.id}})).status,403);
     assert.equal((await request(`/api/conversations/${teamConversation}`,{method:'PATCH',body:{assigned_to:salesInvite.data.id}})).status,200);
-    assert.equal((await request('/api/conversations',{auth:salesToken})).data.some(conv=>conv.id===teamConversation),true);
+    assert.equal((await request('/api/conversations',{auth:salesToken})).data.items.some(conv=>conv.id===teamConversation),true);
 
     assert.equal((await request('/api/settings',{method:'PUT',body:{name:'Wrong'},auth:managerToken})).status,403);
     assert.equal((await request('/api/integrations/deliveries',{auth:salesToken})).status,403);
     await request(`/api/team/${salesInvite.data.id}`,{method:'DELETE'});
     assert.equal((await request('/api/me',{auth:salesToken})).status,401);
     const another=await request('/auth/signup',{method:'POST',body:{businessName:'Other',email:'other@example.test',password:'other-pass-123'}});
-    assert.deepEqual((await request('/api/integrations/deliveries',{auth:another.data.token})).data,[]);
-    assert.equal((await request(`/api/conversations/${conversationId}/calls`,{auth:another.data.token})).status,404);
+    assert.equal(another.status,201);
+    const otherToken=jwtFromCookie(await verifyFromEmail('other@example.test'));
+    assert.deepEqual((await request('/api/integrations/deliveries',{auth:otherToken})).data,[]);
+    assert.equal((await request(`/api/conversations/${conversationId}/calls`,{auth:otherToken})).status,404);
   });
   await t.test('webhook target policy rejects private and unsafe destinations',async()=>{
     const {webhookTarget,publicAddress}=await import('../src/services/webhook-http.js');
@@ -267,7 +309,7 @@ test('sales pilot reliability',async t => {
     let priceEntry;
     for(let i=0;i<30&&!priceEntry;i++) {
       await new Promise(resolve=>setTimeout(resolve,25));
-      priceEntry=(await request('/api/positive-customers?theme=price-enquiry')).data[0];
+      priceEntry=(await request('/api/positive-customers?theme=price-enquiry')).data.items[0];
     }
     assert.ok(priceEntry,'paused-chat price intent should persist asynchronously');
     assert.equal(priceEntry.theme_name,'Price Enquiry');
@@ -301,7 +343,7 @@ test('sales pilot reliability',async t => {
     const rapid=(await pool.query(`SELECT trigger_message FROM positive_customer_signals
       WHERE trigger_message_id IN ($1,$2) ORDER BY trigger_message`,[first.id,second.id])).rows;
     assert.deepEqual(rapid.map(row=>row.trigger_message),['Any discount available?','What is the rate for this product?']);
-    const scored=(await request('/api/positive-customers?theme=price-enquiry')).data.find(signal=>signal.id===priceEntry.id);
+    const scored=(await request('/api/positive-customers?theme=price-enquiry')).data.items.find(signal=>signal.id===priceEntry.id);
     assert.equal(scored.total_score,20,'repeated price questions count once toward the customer score');
     await request(`/api/conversations/${price.data.conv.id}`,{method:'PATCH',body:{ai_enabled:true}});
   });
@@ -509,5 +551,130 @@ test('sales pilot reliability',async t => {
       assert.equal(repeated.data.updated,1);
       assert.equal((await request('/api/media')).data.items.find(product=>product.id===item.id).media.length,1);
     } finally { global.fetch=priorFetch; }
+  });
+  await t.test('server search and cursors reach past 1,000 leads without repeats',async()=>{
+    await pool.query(`INSERT INTO contacts(business_id,channel_type,external_id,name,phone)
+      SELECT $1,'imported','scale-'||n,CASE WHEN n=1105 THEN 'Needle at tail' ELSE 'Scale lead '||n END,
+        '98'||lpad(n::text,8,'0') FROM generate_series(1,1105) n`,[businessId]);
+    await pool.query(`INSERT INTO conversations(business_id,contact_id,channel_type,tag,last_message_at,lead_fields)
+      SELECT $1,id,'imported','new','2026-01-01T00:00:00Z',
+        CASE WHEN name='Needle at tail' THEN '{"budget":"Special amount"}'::jsonb ELSE '{}'::jsonb END
+      FROM contacts WHERE business_id=$1 AND external_id LIKE 'scale-%'`,[businessId]);
+    const found=await request('/api/conversations?tag=new&q=Needle&limit=25');
+    assert.equal(found.status,200);
+    assert.equal(found.data.total,1);
+    assert.equal(found.data.items[0].name,'Needle at tail');
+    assert.equal((await request('/api/conversations?q=Special%20amount')).data.total,1);
+    assert.equal((await request('/api/conversations?tag=new&q=%25')).data.total,0);
+    assert.equal((await request('/api/conversations?limit=0')).status,400);
+    let cursor=null,firstCursor=null,total=null;
+    const seen=new Set();
+    for(let page=0;page<30;page++) {
+      const response=await request(`/api/conversations?tag=new&limit=100${cursor?`&cursor=${encodeURIComponent(cursor)}`:''}`);
+      assert.equal(response.status,200);
+      total=response.data.total;
+      for(const row of response.data.items) { assert.equal(seen.has(row.id),false); seen.add(row.id); }
+      if(!firstCursor) firstCursor=response.data.nextCursor;
+      cursor=response.data.nextCursor;
+      if(!cursor) break;
+    }
+    assert.ok(total>1000);
+    assert.equal(seen.size,total);
+    assert.equal(cursor,null);
+    assert.equal((await request(`/api/conversations?tag=hot&limit=100&cursor=${encodeURIComponent(firstCursor)}`)).status,400);
+    const scale=(await pool.query(`SELECT c.id FROM conversations c JOIN contacts ct ON ct.id=c.contact_id
+      WHERE c.business_id=$1 AND ct.external_id LIKE 'scale-%' ORDER BY ct.external_id LIMIT 130`,[businessId])).rows;
+    const messageIds=[];
+    for(let n=0;n<scale.length;n++) {
+      const message=(await pool.query(`INSERT INTO messages(conversation_id,sender,body)
+        VALUES ($1,'customer',$2) RETURNING id`,[scale[n].id,`Scale trigger ${n+1}`])).rows[0];
+      messageIds.push([scale[n].id,message.id,n+1]);
+    }
+    for(const [conversationId,messageId,n] of messageIds) {
+      await pool.query(`INSERT INTO positive_customer_signals
+        (business_id,conversation_id,theme_id,theme_name,reason,confidence,trigger_message_id,trigger_message,score,theme_points,detected_at)
+        VALUES ($1,$2,'price-enquiry','Price Enquiry','Scale reason',90,$3,$4,$5,20,'2026-01-01T00:00:00Z')`,
+      [businessId,conversationId,messageId,`Scale trigger ${n}`,n===130?60:20]);
+    }
+    const matched=await request('/api/positive-customers?theme=price-enquiry&status=new&score=positive&q=Scale%20trigger%20130');
+    assert.equal(matched.status,200);
+    assert.equal(matched.data.total,1);
+    assert.equal(matched.data.items[0].trigger_message,'Scale trigger 130');
+    let signalCursor=null,signalTotal=null;
+    const signalIds=new Set();
+    for(let page=0;page<15;page++) {
+      const response=await request(`/api/positive-customers?theme=price-enquiry&limit=25${signalCursor?`&cursor=${encodeURIComponent(signalCursor)}`:''}`);
+      assert.equal(response.status,200);
+      signalTotal=response.data.total;
+      for(const item of response.data.items) { assert.equal(signalIds.has(item.id),false); signalIds.add(item.id); }
+      signalCursor=response.data.nextCursor;
+      if(!signalCursor) break;
+    }
+    assert.ok(signalTotal>125);
+    assert.equal(signalIds.size,signalTotal);
+    assert.equal(signalCursor,null);
+    assert.equal((await request('/api/positive-customers?score=invalid')).status,400);
+  });
+  await t.test('password recovery, cookie CSRF checks, and logout revoke sessions',async()=>{
+    const missing=await request('/auth/forgot-password',{method:'POST',auth:null,body:{email:'missing@example.test'}});
+    const asked=await request('/auth/forgot-password',{method:'POST',auth:null,body:{email:'owner@example.test'}});
+    assert.equal(missing.status,200); assert.deepEqual(missing.data,asked.data);
+    let mail=accountEmails.findLast(message=>message.subject.includes('Reset') && message.to.includes('owner@example.test'));
+    let resetToken=new URL(mail.text.match(/https?:\/\/\S+/)[0]).hash.slice('#reset='.length);
+    assert.equal((await pool.query('SELECT token_hash FROM auth_tokens WHERE user_id=$1 AND kind=$2',[userId,'reset_password'])).rows[0].token_hash.length,64);
+    assert.equal((await request('/auth/reset-password',{method:'POST',auth:null,body:{token:'not-a-valid-token',password:'new-test-pass-123'}})).status,400);
+    await pool.query("UPDATE auth_tokens SET expires_at=now()-interval '1 minute',created_at=now()-interval '2 minutes' WHERE user_id=$1 AND kind='reset_password'",[userId]);
+    assert.equal((await request('/auth/reset-password',{method:'POST',auth:null,body:{token:resetToken,password:'new-test-pass-123'}})).status,400);
+    await request('/auth/forgot-password',{method:'POST',auth:null,body:{email:'owner@example.test'}});
+    mail=accountEmails.findLast(message=>message.subject.includes('Reset') && message.to.includes('owner@example.test'));
+    resetToken=new URL(mail.text.match(/https?:\/\/\S+/)[0]).hash.slice('#reset='.length);
+    assert.equal((await request('/auth/reset-password',{method:'POST',auth:null,body:{token:resetToken,password:'new-test-pass-123'}})).status,200);
+    assert.equal((await request('/auth/reset-password',{method:'POST',auth:null,body:{token:resetToken,password:'another-pass-123'}})).status,400);
+    assert.equal((await request('/api/me')).status,401);
+    assert.equal((await request('/auth/login',{method:'POST',auth:null,body:{email:'owner@example.test',password:'test-pass-123'}})).status,401);
+    const login=await request('/auth/login',{method:'POST',auth:null,body:{email:'owner@example.test',password:'new-test-pass-123'}});
+    assert.equal(login.status,200); assert.ok(login.cookie.includes('HttpOnly; SameSite=Lax'));
+    assert.equal(login.data.token,undefined);
+    const sessionCookie=login.cookie.split(';')[0];
+    const evil=await originalFetch(base+'/api/notifications/read',{method:'POST',headers:{Cookie:sessionCookie,Origin:'https://evil.example','X-Requested-With':'XMLHttpRequest'}});
+    assert.equal(evil.status,403);
+    const noHeader=await originalFetch(base+'/api/notifications/read',{method:'POST',headers:{Cookie:sessionCookie}});
+    assert.equal(noHeader.status,403);
+    const allowed=await originalFetch(base+'/api/notifications/read',{method:'POST',headers:{Cookie:sessionCookie,'X-Requested-With':'XMLHttpRequest'}});
+    assert.equal(allowed.status,204);
+    const contact=(await pool.query(`INSERT INTO contacts(business_id,channel_type,external_id,name)
+      VALUES ($1,'website',$2,'Cookie test') RETURNING id`,[businessId,`auth-${randomUUID()}`])).rows[0];
+    const conversation=(await pool.query(`INSERT INTO conversations(business_id,contact_id,channel_type,unread)
+      VALUES ($1,$2,'website',true) RETURNING id`,[businessId,contact.id])).rows[0];
+    const detail=await originalFetch(base+`/api/conversations/${conversation.id}`,{headers:{Cookie:sessionCookie}});
+    assert.equal(detail.status,200);
+    assert.equal((await pool.query('SELECT unread FROM conversations WHERE id=$1',[conversation.id])).rows[0].unread,true);
+    const blockedRead=await originalFetch(base+`/api/conversations/${conversation.id}/read`,{method:'POST',headers:{Cookie:sessionCookie}});
+    assert.equal(blockedRead.status,403);
+    const marked=await originalFetch(base+`/api/conversations/${conversation.id}/read`,{method:'POST',headers:{Cookie:sessionCookie,'X-Requested-With':'XMLHttpRequest'}});
+    assert.equal(marked.status,204);
+    assert.equal((await pool.query('SELECT unread FROM conversations WHERE id=$1',[conversation.id])).rows[0].unread,false);
+    const logoutResponse=await originalFetch(base+'/auth/logout',{method:'POST',headers:{Cookie:sessionCookie,'X-Requested-With':'XMLHttpRequest'}});
+    assert.equal(logoutResponse.status,204);
+    assert.match(logoutResponse.headers.get('set-cookie'),/Max-Age=0/);
+    assert.equal((await originalFetch(base+'/auth/session',{headers:{Cookie:sessionCookie}})).status,401);
+  });
+  await t.test('email delivery failure leaves an unverified account recoverable',async()=>{
+    const workingFetch=global.fetch;
+    global.fetch=(url,options) => String(url)==='https://api.resend.com/emails'
+      ? Promise.resolve(new Response('{}',{status:503})) : workingFetch(url,options);
+    try {
+      const signup=await request('/auth/signup',{method:'POST',auth:null,body:{
+        businessName:'Email recovery test',email:'mail-failure@example.test',password:'mail-failure-pass',
+      }});
+      assert.equal(signup.status,503);
+      assert.match(signup.data.error,/Account created/);
+      const generic=await request('/auth/resend-verification',{method:'POST',auth:null,body:{email:'mail-failure@example.test'}});
+      const unknown=await request('/auth/resend-verification',{method:'POST',auth:null,body:{email:'nobody@example.test'}});
+      assert.deepEqual(generic.data,unknown.data);
+      assert.equal((await pool.query("SELECT count(*)::int n FROM auth_tokens t JOIN users u ON u.id=t.user_id WHERE u.email='mail-failure@example.test'")).rows[0].n,0);
+    } finally { global.fetch=workingFetch; }
+    assert.equal((await request('/auth/resend-verification',{method:'POST',auth:null,body:{email:'mail-failure@example.test'}})).status,200);
+    assert.equal((await verifyFromEmail('mail-failure@example.test')).status,200);
   });
 });

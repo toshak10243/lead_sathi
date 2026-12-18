@@ -9,6 +9,9 @@
     "dev": "node --watch src/index.js",
     "start": "node src/index.js",
     "db:init": "node db/init.js",
+    "db:migrate": "node db/init.js",
+    "db:backup": "node db/backup.js",
+    "db:restore-drill": "node db/restore-drill.js",
     "db:seed": "node db/seed.js"
   },
   "engines": {

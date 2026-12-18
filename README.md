@@ -1,6 +1,6 @@
 # LeadSathi — AI lead agent for Meta ads
 
-CRM setup now supports reusable connectors, custom field mapping, encrypted API credentials and signed return callbacks. See [CRM_CONNECTORS.md](CRM_CONNECTORS.md) for supported integrations and setup, and [RELEASE_READINESS.md](RELEASE_READINESS.md) for deployment checks.
+CRM setup supports reusable connectors, custom field mapping, encrypted API credentials and signed return callbacks. See [CRM_CONNECTORS.md](CRM_CONNECTORS.md) for supported integrations and setup, and [RELEASE_READINESS.md](RELEASE_READINESS.md) for the current deployment checklist and known limits.
 
 Business का ad चला → customer ने WhatsApp / Instagram / Messenger / Lead form / website पर message किया → **AI तुरंत reply करता है, lead qualify करता है, hot lead पर owner को alert भेजता है।** Owner जब चाहे chat अपने हाथ में ले सकता है।
 
@@ -9,7 +9,7 @@ leadsathi/
 ├── server/            Node.js + Express + PostgreSQL
 │   ├── db/schema.sql  सारी tables
 │   ├── src/routes/    webhooks (Meta), api (dashboard), auth, widget
-│   ├── src/services/  agent (core loop), ai (Claude), meta (Graph API), notify
+│   ├── src/services/  agent (core loop), ai (Gemini/Claude), meta (Graph API), notify
 │   └── public/widget.js   website chat bubble
 ├── client/            React (Vite) dashboard
 │   ├── src/api/real.js    backend से बात करता है
@@ -27,9 +27,9 @@ docker compose up -d                       # या अपना PostgreSQL 14+
 
 # Backend
 cd server
-cp .env.example .env                       # DATABASE_URL, ANTHROPIC_API_KEY भरें
+cp .env.example .env                       # DATABASE_URL और Gemini या Claude API key भरें
 npm install
-npm run db:init                            # tables बनाता है
+npm run db:migrate                         # versioned database migrations
 npm run db:seed                            # sample business + login
 npm run dev                                # http://localhost:4000
 
@@ -40,6 +40,8 @@ npm install
 npm run dev                                # http://localhost:5173
 # login: owner@suryaurja.in / solar123
 ```
+
+The seeded login works locally without an email sender. **New signups, team invitation acceptance, verification emails, and password recovery require `RESEND_API_KEY` and a verified `EMAIL_FROM` sender.** Add those values to `server/.env` before testing those flows. Existing users are treated as verified when the schema is upgraded; newly created users must verify their address before login.
 
 बिना backend के सिर्फ UI देखना हो: `npm run dev:demo`
 Client को दिखाने के लिए एक single HTML file: `npm run build:demo` → `client/dist-demo/index.html`
@@ -66,7 +68,7 @@ Client को दिखाने के लिए एक single HTML file: `npm 
   - Instagram → `messages`
 
 ### 2.3 WhatsApp Embedded Signup (client का number जोड़ने के लिए)
-1. **Tech Provider** बनें: App Dashboard → WhatsApp → "Become a Tech Provider" (business verification लगेगा, 1–3 हफ्ते)। **ये सबसे पहले शुरू करें।**
+1. **Tech Provider** verification शुरू करें और आवश्यक permissions के लिए App Review/Advanced Access लें। Approval timing और requirements अपने Meta app में जाँचें।
 2. Facebook Login for Business → **Configurations** → Create → "WhatsApp Embedded Signup" चुनें → **Configuration ID** `.env` में `META_WA_CONFIG_ID`।
 3. Allowed domains में अपना dashboard domain डालें।
 
@@ -94,7 +96,7 @@ Customer reply करते ही 24 घंटे की window खुल ज�
 
 **कौनसा WhatsApp number?**
 - **नया number (सबसे आसान):** कोई भी number जो अभी WhatsApp पर नहीं है। OTP के लिए SIM पास होनी चाहिए।
-- **पहले से चल रहा WhatsApp Business app number:** Meta का *coexistence* option, जिसमें number app और API दोनों पर चलता है। शर्त: app हर 13 दिन में कम से कम एक बार खोलना होगा।
+- **पहले से चल रहा WhatsApp Business app number:** Meta का *coexistence* option योग्य accounts में app और API दोनों को चलने देता है। अपने number की eligibility और वर्तमान उपयोग की शर्तें Meta onboarding में जाँचें।
 - Personal WhatsApp (normal app) वाला number सीधे नहीं जुड़ता। पहले उसे WhatsApp Business app पर ले जाना होगा।
 
 **Ads कैसे जुड़ते हैं:** Ads Manager में ad बनाते वक्त
@@ -105,33 +107,54 @@ Customer reply करते ही 24 घंटे की window खुल ज�
 ---
 
 ## 4. Production checklist
-- [ ] `access_token` column को encrypt करें (pgcrypto `pgp_sym_encrypt` या KMS)
-- [ ] HTTPS (Nginx + Let's Encrypt, या Render / Railway / AWS)
-- [ ] एक से ज़्यादा server instance हों तो `services/events.js` को Postgres `LISTEN/NOTIFY` या Redis पर ले जाएँ
-- [ ] Meta business verification + Tech Provider + App Review
-- [ ] Page tokens 60 दिन में refresh (system user token लेना बेहतर)
-- [ ] Rate limit `/widget/*`
+
+Meta channel tokens and connector credentials are encrypted before storage; `/widget/*` already has a public endpoint rate limiter. Keep `ENCRYPTION_KEY` stable, and migrate encrypted data before rotating it. If it was unset, existing ciphertext may depend on `JWT_SECRET`.
+
+- [ ] Set production `NODE_ENV`, database, a random `JWT_SECRET` of at least 32 characters, HTTPS `PUBLIC_URL` and `CLIENT_URL`, and a working AI provider. Configure `ENCRYPTION_KEY` and preserve it across deploys.
+- [ ] Configure `RESEND_API_KEY` and a verified `EMAIL_FROM` address; send a test verification and reset email. Keep the dashboard and API on the same site so the `SameSite=Lax` session cookie works with cross-origin API calls. For separate origins, set `VITE_API_URL` and the exact dashboard `CLIENT_URL` for credentialed CORS.
+- [ ] Complete Meta business verification, required permissions and App Review for the accounts you will connect. Check the Graph API version, token validity and callback subscriptions against the live Meta app. The code defaults to `v21.0`, which [Meta lists as expiring on 21 January 2027](https://developers.facebook.com/docs/graph-api/changelog/versions); upgrade and test before then.
+- [ ] Run `npm run db:backup`, restore the archive into an empty disposable database with `npm run db:restore-drill -- /path/to/backup.dump`, then run `npm run db:migrate` against the intended database. Do not run `db:seed` in production.
+- [ ] Run the server and client checks below, then test real inbound messages, replies, delivery status, media, handoff and CRM sync with the connected accounts.
+- [ ] Keep one application instance until `services/events.js` uses shared event distribution; server-sent updates are currently process-local.
+- [ ] Schedule backups, retain encrypted copies off-host, rehearse a production restore, set `ALERT_WEBHOOK_URL` and alert ownership, and arrange retention/deletion controls and privacy/terms documents before a broad launch.
+
+For detailed rollout steps and remaining limits, see [RELEASE_READINESS.md](RELEASE_READINESS.md).
+
+### Deployment and recovery
+
+GitHub Actions runs migration checks, server and client tests, the client build, and a PostgreSQL backup/restore drill on each push and pull request. `server/db/migrations/` contains immutable numbered SQL files; `npm run db:migrate` records checksums in `schema_migrations` and stops if an applied file changes. Add a new numbered file for every later schema change and update `db/schema.sql` for isolated test databases.
+
+Install PostgreSQL client tools (`pg_dump` and `pg_restore`) on the deployment host. If they are outside `PATH`, set `PG_BIN` to their binary directory. From `server/`, run `npm run db:backup`; it writes a custom-format archive to `BACKUP_DIR` (default `server/backups/`, ignored by Git). Copy the archive to encrypted off-host storage and schedule this command with your host scheduler. The repository does not schedule or retain production backups for you. Cloud media files require a separate storage backup.
+
+For a restore drill, create a fresh disposable database on the same PostgreSQL server, set `RESTORE_DRILL_DATABASE_URL` to that database, then run `npm run db:restore-drill -- /absolute/path/to/backup.dump`. The script rejects the source database and any nonempty target, restores in one transaction, and checks business, conversation, and message counts. It also reports the migration count when the archive contains a ledger; pre-migration archives report zero. Remove the disposable database after reviewing the result. Test production backups on a regular schedule before relying on them.
+
+Set `ALERT_WEBHOOK_URL` to an operator-owned HTTPS endpoint to receive terminal failure counts for inbound, intent, CRM, and AI jobs. The server checks every minute and repeats unresolved alerts hourly. Configure the endpoint and verify delivery during rollout; `/readyz` also reports queue status.
 
 ## 5. API (dashboard)
 | Method | Path | काम |
 |---|---|---|
-| POST | /auth/login, /auth/signup | login |
+| POST | /auth/login, /auth/signup | login with an HTTP-only session cookie or create a business pending email verification |
+| GET/POST | /auth/session, /auth/logout | check or revoke the current session |
+| POST | /auth/verify-email, /auth/resend-verification | verify an email address or resend its link |
+| POST | /auth/forgot-password, /auth/reset-password | request a reset link or change a password |
 | GET | /api/me, /api/stats | business + dashboard numbers |
-| GET | /api/conversations?tag=hot | list |
+| GET | /api/conversations?tag=hot&q=...&limit=25&cursor=... | server-side lead search, status filter and cursor pagination; returns `items`, `total`, `counts`, `nextCursor` (default 100, maximum 1,000 per page) |
 | GET | /api/conversations/:id | chat + messages |
+| POST | /api/conversations/:id/read | mark a conversation read after opening it |
 | PATCH | /api/conversations/:id | `{ai_enabled, tag, assigned_to}` |
 | GET/POST | /api/conversations/:id/calls | call history + log a call attempt |
 | PATCH | /api/calls/:id | record call outcome and duration |
-| GET/POST/PATCH | /api/team | list members, create invite, update member |
-| DELETE | /api/team/:id | deactivate a team member |
+| GET/POST | /api/team | list members or create a member with an invitation |
+| PATCH/DELETE | /api/team/:id | update or deactivate a team member |
+| POST | /api/team/:id/invite | regenerate a pending invitation |
 | PUT | /api/team/:id/payment | create or update a monthly salary payment |
 | GET | /api/team/payroll.csv?month=YYYY-MM | export monthly payroll |
 | POST | /auth/invite/lookup, /auth/invite | look up and accept a one-time team invitation |
 | GET | /api/export.csv | leads CSV export |
 | POST | /api/leads/import | import mapped leads; duplicateMode is `skip` or `update` |
 | POST | /api/conversations/:id/messages | owner reply |
-| PATCH | /api/conversations/:id | `{ai_enabled, tag}` |
-| GET | /api/positive-customers, /api/positive-customers/count | detected customer intent signals + new count |
+| GET | /api/positive-customers?theme=...&status=...&score=positive&q=...&limit=25&cursor=... | server-side intent search, filters and cursor pagination; returns `items`, `total`, `counts`, `nextCursor` (maximum 100 per page) |
+| GET | /api/positive-customers/count | new intent signal count for the sidebar |
 | PATCH | /api/positive-customers/:id | correct theme, assign a team member, or update status |
 | GET | /api/media | catalog items + storage usage |
 | POST | /api/media/products | create a catalog item |
@@ -139,6 +162,16 @@ Customer reply करते ही 24 घंटे की window खुल ज�
 | PATCH/DELETE | /api/media/products/:id | update or remove a catalog item |
 | POST | /api/media/products/:id/media | upload one photo, video, or PDF (bulk UI sends sequentially) |
 | DELETE | /api/media/products/:id/media/:mediaId | remove an uploaded asset |
+| GET/PUT | /api/knowledge | AI की जानकारी |
+| POST | /api/test-chat | बिना Meta के test |
+| GET | /api/channels | जुड़े हुए channels |
+| POST | /api/channels/whatsapp/connect | Embedded Signup का code |
+| POST | /api/channels/pages, /api/channels/pages/connect | Facebook page connect |
+| GET | /api/events | live updates (SSE) |
+| GET/POST | /webhooks/meta | Meta webhooks |
+| GET/POST | /widget/:key/messages | website chat |
+
+Leads → **Import CSV** accepts CSV files up to 5 MB (5,000 rows maximum), maps columns, normalizes Indian phone numbers, and reports skipped rows. The sample CSV uses `name, phone, status, channel, looking_for, budget, preferred_area, notes`. `.xlsx` import is not supported; export and re-import use the same CSV columns.
 
 ## 6. AI Knowledge media catalog
 
@@ -151,16 +184,6 @@ Uploads use Supabase Storage. Create a **public** bucket (default `knowledge-med
 Current accepted upload limits use WhatsApp Cloud API’s documented maxima: JPEG/PNG/static WebP images 5 MB, MP4 video 16 MB, and PDF 100 MB. Oversized or signature-mismatched files are rejected. Instagram messaging has different limits (PNG/JPEG 8 MB, MP4/PDF 25 MB); WebP and Instagram files above those limits are not sent there. WhatsApp supports static WebP but not animated WebP. See [WhatsApp media types and limits](https://developers.facebook.com/documentation/business-messaging/whatsapp/business-phone-numbers/media#supported-media-types) and [Instagram messaging media specifications](https://developers.facebook.com/documentation/instagram-platform/instagram-api-with-instagram-login/messaging-api/).
 
 Meta media delivery follows each channel’s messaging window and permissions. WhatsApp/Instagram delivery requires a connected channel and a public Supabase bucket; the dashboard records attachment URLs for sent media.
-| GET/PUT | /api/knowledge | AI की जानकारी |
-| POST | /api/test-chat | बिना Meta के test |
-| GET | /api/channels | जुड़े हुए channels |
-| POST | /api/channels/whatsapp/connect | Embedded Signup का code |
-| POST | /api/channels/pages, /api/channels/pages/connect | Facebook page connect |
-| GET | /api/events | live updates (SSE) |
-| GET/POST | /webhooks/meta | Meta webhooks |
-| GET/POST | /widget/:key/messages | website chat |
-
-Leads → **Import CSV** accepts CSV files up to 5 MB (5,000 rows maximum), maps columns, normalizes Indian phone numbers, and reports skipped rows. The sample CSV uses `name, phone, status, channel, looking_for, budget, preferred_area, notes`.
 
 ## 7. Teams
 
@@ -185,3 +208,7 @@ Twilio owner-first click-to-call is the Phase 2 telephony alternative. WhatsApp 
 Settings → Business → Industry **Real estate** chunte hi AI ye details collect karta hai: configuration (2/3/4 BHK), budget, preferred area/project, self use ya investment, timeline, site visit ka time. Leads table aur Inbox ka lead panel bhi inhi fields ke hisaab se badal jaata hai (solar me: city, bill, roof, timeline, system).
 
 Builder platform **Nivaas** se jodne ke liye: Nivaas → Settings → LeadSathi & WhatsApp se webhook URL copy karke yahan Settings → Integrations → Webhook URL me paste karein. Hot lead / site visit hote hi lead Nivaas me sales agent ya broker ko assign ho jaati hai.
+
+## Verification
+
+Run `npm test` in `server/`, and `npm test` plus `npm run build` in `client/`. The server integration tests use isolated PostgreSQL schemas and simulated external providers; they do not certify a live Meta, AI, CRM or calling account. The client tests cover CSV parsing and mapping, not browser layout or accessibility. See [RELEASE_READINESS.md](RELEASE_READINESS.md) for the last recorded results and live acceptance steps.

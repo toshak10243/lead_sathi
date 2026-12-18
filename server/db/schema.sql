@@ -2,6 +2,7 @@
 -- Run: psql "$DATABASE_URL" -f db/schema.sql
 
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
+CREATE EXTENSION IF NOT EXISTS pg_trgm;
 
 -- One row per client business (solar installer, builder, clinic …)
 CREATE TABLE IF NOT EXISTS businesses (
@@ -40,6 +41,17 @@ ALTER TABLE users ADD COLUMN IF NOT EXISTS monthly_deductions numeric(12,2) NOT 
 ALTER TABLE users ADD COLUMN IF NOT EXISTS invite_token_hash text;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS invite_expires_at timestamptz;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS invite_accepted boolean NOT NULL DEFAULT true;
+-- Existing accounts stay usable; new accounts explicitly start unverified.
+ALTER TABLE users ADD COLUMN IF NOT EXISTS email_verified_at timestamptz DEFAULT now();
+CREATE TABLE IF NOT EXISTS auth_tokens (
+  user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  kind text NOT NULL CHECK (kind IN ('verify_email','reset_password')),
+  token_hash text NOT NULL UNIQUE,
+  expires_at timestamptz NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (user_id, kind)
+);
+CREATE INDEX IF NOT EXISTS auth_tokens_expiry_idx ON auth_tokens(expires_at);
 UPDATE users SET role = 'sales_executive' WHERE role = 'staff';
 CREATE UNIQUE INDEX IF NOT EXISTS users_invite_token_hash_idx
   ON users(invite_token_hash) WHERE invite_token_hash IS NOT NULL;
@@ -158,6 +170,12 @@ CREATE TABLE IF NOT EXISTS conversations (
   UNIQUE (contact_id)
 );
 CREATE INDEX IF NOT EXISTS conv_business_idx ON conversations(business_id, last_message_at DESC);
+CREATE INDEX IF NOT EXISTS conv_business_rank_time_idx ON conversations
+  (business_id, tag, last_message_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS conv_summary_trgm_idx ON conversations USING gin (summary gin_trgm_ops);
+CREATE INDEX IF NOT EXISTS conv_lead_text_trgm_idx ON conversations USING gin ((lead_fields::text) gin_trgm_ops);
+CREATE INDEX IF NOT EXISTS contacts_name_trgm_idx ON contacts USING gin (name gin_trgm_ops);
+CREATE INDEX IF NOT EXISTS contacts_phone_trgm_idx ON contacts USING gin (phone gin_trgm_ops);
 
 CREATE TABLE IF NOT EXISTS messages (
   id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -194,6 +212,10 @@ CREATE INDEX IF NOT EXISTS positive_signals_business_status_idx
   ON positive_customer_signals(business_id, status, detected_at DESC);
 CREATE INDEX IF NOT EXISTS positive_signals_business_theme_idx
   ON positive_customer_signals(business_id, theme_id, detected_at DESC);
+CREATE INDEX IF NOT EXISTS positive_signals_business_page_idx
+  ON positive_customer_signals(business_id, detected_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS positive_reason_trgm_idx ON positive_customer_signals USING gin (reason gin_trgm_ops);
+CREATE INDEX IF NOT EXISTS positive_trigger_trgm_idx ON positive_customer_signals USING gin (trigger_message gin_trgm_ops);
 ALTER TABLE positive_customer_signals ADD COLUMN IF NOT EXISTS theme_points int NOT NULL DEFAULT 0;
 
 CREATE TABLE IF NOT EXISTS intent_jobs (
@@ -347,4 +369,9 @@ CREATE TABLE IF NOT EXISTS crm_catalog (
   content jsonb NOT NULL,
   updated_at timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY(business_id,external_id)
+);
+CREATE TABLE IF NOT EXISTS ops_alert_state (
+  job_type text PRIMARY KEY,
+  last_count int NOT NULL DEFAULT 0,
+  last_sent_at timestamptz
 );

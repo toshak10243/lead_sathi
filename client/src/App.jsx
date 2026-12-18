@@ -25,6 +25,10 @@ const inviteFromHash = () => {
   const match = location.hash.match(/^#invite=([^&]+)$/);
   return match ? decodeURIComponent(match[1]) : '';
 };
+const authLinkFromHash = kind => {
+  const match = location.hash.match(new RegExp(`^#${kind}=([^&]+)$`));
+  return match ? decodeURIComponent(match[1]) : '';
+};
 const routeFromHash = () => {
   const h = location.hash.replace('#', '');
   return NAV.some(n => n.id === h) ? h : 'home';
@@ -32,7 +36,11 @@ const routeFromHash = () => {
 
 export default function App() {
   const [authed, setAuthed] = useState(api.isLoggedIn());
+  const [checkingSession, setCheckingSession] = useState(api.mode === 'real');
   const [inviteToken, setInviteToken] = useState(inviteFromHash);
+  const [verifyToken, setVerifyToken] = useState(() => authLinkFromHash('verify'));
+  const [resetToken, setResetToken] = useState(() => authLinkFromHash('reset'));
+  const [loginNotice, setLoginNotice] = useState('');
   const [route, setRoute] = useState(routeFromHash());
   const [me, setMe] = useState(null);
   const [openConv, setOpenConv] = useState(null);
@@ -51,7 +59,15 @@ export default function App() {
   const say = useCallback(t => { setToast(t); setTimeout(() => setToast(''), 2600); }, []);
 
   useEffect(() => {
-    const f = () => { setRoute(routeFromHash()); setInviteToken(inviteFromHash()); };
+    if (api.mode === 'real') api.session().then(setAuthed).finally(() => setCheckingSession(false));
+  }, []);
+  useEffect(() => {
+    const f = () => {
+      setRoute(routeFromHash()); setInviteToken(inviteFromHash());
+      setVerifyToken(authLinkFromHash('verify')); setResetToken(authLinkFromHash('reset'));
+      if (authLinkFromHash('verify') || authLinkFromHash('reset')) history.replaceState(null, '', location.pathname + location.search);
+    };
+    f();
     window.addEventListener('hashchange', f); return () => window.removeEventListener('hashchange', f);
   }, []);
   useEffect(() => {
@@ -89,13 +105,23 @@ export default function App() {
     }
   }, [me, route, selectedRoute]);
 
+  if (verifyToken) return <Login verifyToken={verifyToken} onDone={() => {
+    setVerifyToken(''); setInviteToken(''); setMe(null); setAuthed(true);
+    history.replaceState(null, '', '#home');
+  }} />;
+  if (resetToken) return <Login resetToken={resetToken} onResetDone={() => {
+    setResetToken(''); setAuthed(false); setMe(null);
+    setLoginNotice('Password changed. Please log in.');
+    history.replaceState(null, '', location.pathname + location.search);
+  }} />;
   if (inviteToken) return <Login inviteToken={inviteToken} onDone={() => {
     setInviteToken('');
     setMe(null);
     setAuthed(true);
     history.replaceState(null, '', '#home');
   }} />;
-  if (!authed) return <Login onDone={() => setAuthed(true)} />;
+  if (checkingSession) return <div className="login"><p className="muted">Checking your session…</p></div>;
+  if (!authed) return <Login initialNotice={loginNotice} onDone={() => { setLoginNotice(''); setAuthed(true); }} />;
   if (!me) return <div className="login"><p className="muted">Loading your workspace…</p></div>;
   const unreadNotifs = notifs.filter(n => !n.read).length;
   const toggleTheme = () => {
@@ -136,7 +162,7 @@ export default function App() {
             </button>
             {bell && <Bell notifs={notifs} onPick={n => { setBell(false); if (n.conversation_id) go('inbox', n.conversation_id); }} />}
           </div>}
-          {api.mode === 'real' && <button className="iconbtn" aria-label="Logout" onClick={() => { api.logout(); setAuthed(false); }}><Icon name="logout" /></button>}
+          {api.mode === 'real' && <button className="iconbtn" aria-label="Logout" onClick={async () => { try { await api.logout(); setMe(null); setAuthed(false); } catch { say('Could not log out. Try again.'); } }}><Icon name="logout" /></button>}
         </header>
         <div className="content">
           {selectedRoute === 'home' && <Home me={me} go={go} />}

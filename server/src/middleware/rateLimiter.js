@@ -14,11 +14,11 @@ export const apiLimiter = rateLimit({
 
 /**
  * Strict Auth Rate Limiter
- * 15 login/signup attempts per 15 minutes to block brute-force attacks
+ * 20 authentication attempts per 15 minutes per IP in production.
  */
 export const authLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: 20,
+  max: process.env.NODE_ENV === 'test' ? 1000 : 20,
   standardHeaders: 'draft-7',
   legacyHeaders: false,
   message: { error: 'Too many authentication attempts. Please try again after 15 minutes.' },

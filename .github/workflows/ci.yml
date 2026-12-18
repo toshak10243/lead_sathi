@@ -1,0 +1,57 @@
+name: CI
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test-build-recovery:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: leadsathi
+          POSTGRES_PASSWORD: leadsathi
+          POSTGRES_DB: leadsathi
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U leadsathi -d leadsathi"
+          --health-interval 10s --health-timeout 5s --health-retries 5
+    env:
+      DATABASE_URL: postgres://leadsathi:leadsathi@localhost:5432/leadsathi
+      RESTORE_DRILL_DATABASE_URL: postgres://leadsathi:leadsathi@localhost:5432/leadsathi_restore
+      JWT_SECRET: ci-only-random-secret-long-enough-for-tests
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: |
+            server/package-lock.json
+            client/package-lock.json
+      - name: Install PostgreSQL client
+        run: sudo apt-get update && sudo apt-get install -y postgresql-client
+      - name: Install dependencies
+        run: |
+          npm ci --prefix server
+          npm ci --prefix client
+      - name: Apply and recheck migrations
+        run: |
+          npm run db:migrate --prefix server
+          npm run db:migrate --prefix server
+      - name: Server tests
+        run: npm test --prefix server
+      - name: Client tests and build
+        run: |
+          npm test --prefix client
+          npm run build --prefix client
+      - name: Backup and restore drill
+        run: |
+          npm run db:backup --prefix server
+          PGPASSWORD=leadsathi createdb -h localhost -U leadsathi leadsathi_restore
+          npm run db:restore-drill --prefix server -- "$(find server/backups -name '*.dump' -type f -print -quit)"

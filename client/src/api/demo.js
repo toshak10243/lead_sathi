@@ -280,6 +280,19 @@ export const demoApi = {
     await wait(60);
     return convs.filter(c => !tag || tag === 'all' || c.tag === tag).sort((a, b) => new Date(b.lastAt) - new Date(a.lastAt)).map(summarize);
   },
+  async leadPage({ tag = 'all', q = '', limit = 25, cursor } = {}) {
+    await wait(60);
+    const counts = { all: convs.length, hot: 0, new: 0, warm: 0, cold: 0 };
+    for (const conv of convs) counts[conv.tag] = (counts[conv.tag] || 0) + 1;
+    const term = q.trim().toLowerCase();
+    const order = { hot: 0, new: 1, warm: 2, cold: 3 };
+    const filtered = convs.filter(conv => (tag === 'all' || conv.tag === tag) &&
+      (!term || `${conv.name} ${conv.phone} ${conv.summary} ${Object.values(conv.lead || {}).join(' ')}`.toLowerCase().includes(term)))
+      .sort((a, b) => order[a.tag] - order[b.tag] || new Date(b.lastAt) - new Date(a.lastAt) || b.id.localeCompare(a.id));
+    const offset = Number(cursor || 0);
+    return { items: filtered.slice(offset, offset + limit).map(summarize), total: filtered.length, counts,
+      nextCursor: offset + limit < filtered.length ? String(offset + limit) : null };
+  },
   async conversation(id) { await wait(40); const c = find(id); c.unread = false; return clone(c); },
   async callLogs(id, offset = 0) { await wait(); return clone(callItems.filter(item => item.conversation_id === id).sort((a, b) => new Date(b.started_at) - new Date(a.started_at)).slice(offset, offset + 50)); },
   async createCallLog(id, via) {
@@ -300,6 +313,25 @@ export const demoApi = {
   },
   async positiveCustomerCount() { await wait(); return { count: positiveItems.filter(item => item.status === 'new').length }; },
   async positiveCustomers() { await wait(); return clone(positiveItems); },
+  async positiveCustomerPage({ theme = 'all', status = 'all', score = 'all', q = '', limit = 25, cursor } = {}) {
+    await wait();
+    const threshold = business.settings.positive_customers.positive_score_threshold;
+    const counts = { all: positiveItems.length, new: 0, positive: 0, themes: {} };
+    for (const item of positiveItems) {
+      if (item.status === 'new') counts.new++;
+      if (item.total_score >= threshold) counts.positive++;
+      counts.themes[item.theme_id] = (counts.themes[item.theme_id] || 0) + 1;
+    }
+    const term = q.trim().toLowerCase();
+    const filtered = positiveItems.filter(item =>
+      (theme === 'all' || item.theme_id === theme) && (status === 'all' || item.status === status) &&
+      (score === 'all' || item.total_score >= threshold) &&
+      (!term || `${item.name} ${item.phone} ${item.reason} ${item.trigger_message} ${item.theme_name}`.toLowerCase().includes(term)))
+      .sort((a, b) => new Date(b.detected_at) - new Date(a.detected_at) || b.id.localeCompare(a.id));
+    const offset = Number(cursor || 0);
+    return { items: clone(filtered.slice(offset, offset + limit)), total: filtered.length, counts,
+      nextCursor: offset + limit < filtered.length ? String(offset + limit) : null };
+  },
   async updatePositiveCustomer(id, changes) {
     const item = positiveItems.find(signal => signal.id === id);
     if (!item) throw new Error('Positive customer not found');

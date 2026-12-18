@@ -30,6 +30,10 @@ export const config = {
   clientUrl: req('CLIENT_URL', 'http://localhost:5173'),
   jwtSecret: req('JWT_SECRET', 'dev-secret-change-me'),
   databaseUrl: req('DATABASE_URL'),
+  email: {
+    apiKey: process.env.RESEND_API_KEY || '',
+    from: process.env.EMAIL_FROM || '',
+  },
   anthropic: {
     apiKey: process.env.ANTHROPIC_API_KEY || '',
     model: process.env.ANTHROPIC_MODEL || 'claude-haiku-5-5',
