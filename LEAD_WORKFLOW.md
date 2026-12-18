@@ -1,0 +1,9 @@
+# Lead workflow
+
+New inbound and CSV leads are assigned in a round robin to active Sales Executives. The setting is on by default and can be switched off in Settings > Teams. Assignment happens only when a conversation is first created; later messages and CSV updates preserve manual ownership. If there is no active Sales Executive, a lead stays unassigned for the business owner. Deactivating a member releases their leads and Positive Customers to the owner queue for reassignment.
+
+In a lead's Inbox card, schedule a human follow-up with a due date and note. The assigned member owns it; an unassigned lead belongs to the business owner. The Home dashboard shows overdue items, scoped to assigned leads for Sales Executives and Support. The background worker checks every 10 minutes and creates one dashboard notification for each overdue follow-up. Editing the due date resets that reminder; Mark done clears the due date. The notification does not send an unapproved WhatsApp message to a customer.
+
+Home also reports inquiry and conversion counts grouped by channel and recorded campaign for the last 30, 90, or 365 days. A conversion means the CRM stage is `booked` or `converted`, or a Positive Customer has been marked `booked`. The report uses the conversation creation date for the selected period and the first recorded campaign attribution. Leads without campaign data appear as **Unattributed**. This is an operational lead conversion count, not ad-platform attribution or revenue reporting.
+
+Deploy migration `0003_lead_workflow.sql` with `npm run db:migrate` before restarting the server. Check the Teams setting, invite active Sales Executives, submit two test inquiries, schedule an overdue follow-up, and verify the Home queue and notification. Real notification cadence depends on the worker process running.

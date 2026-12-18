@@ -12,7 +12,7 @@ export const settingsSchema = z.object({
     max_images_per_reply: z.number().int().min(0).max(10),
     share_prices: z.boolean(),
   }),
-  teams: z.object({ manager_can_view_payroll: z.boolean() }),
+  teams: z.object({ manager_can_view_payroll: z.boolean(), auto_assign: z.boolean() }),
   privacy: z.object({
     customer_days: z.number().int().min(0).max(3650),
     audit_days: z.number().int().min(0).max(3650),

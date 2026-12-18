@@ -9,8 +9,13 @@ const greet = () => { const h = new Date().getHours(); return h < 12 ? 'Good mor
 export default function Home({ me, go }) {
   const [s, setS] = useState(null);
   const [hot, setHot] = useState([]);
-  const load = () => { api.stats().then(setS); api.conversations('hot').then(setHot); };
-  useEffect(() => { load(); return api.on('conversation', load); }, []);
+  const [due, setDue] = useState([]);
+  const [report, setReport] = useState({ days:90, rows:[] });
+  const [reportDays, setReportDays] = useState(90);
+  const load = () => { api.stats().then(setS); api.conversations('hot').then(setHot);
+    api.dueFollowups().then(setDue); api.conversionReport(reportDays).then(setReport); };
+  useEffect(() => { load(); const off=api.on('conversation',load); const timer=setInterval(load,60000);
+    return () => { off(); clearInterval(timer); }; }, [reportDays]);
 
   if (!s) return <div className="page"><p className="muted">Loading…</p></div>;
   const totals = s.byDay.map(d => CH_ORDER.reduce((a, k) => a + (d[k] || 0), 0));
@@ -58,6 +63,31 @@ export default function Home({ me, go }) {
             ))}
           </div>
         </div>
+      </section>
+
+      <section className="card">
+        <div className="card-h"><h3>Overdue follow-ups</h3><span className="muted">{due.length} waiting</span></div>
+        <div className="hotlist" style={{ marginTop: 10 }}>
+          {!due.length && <p className="muted" style={{ padding:'0 18px 16px' }}>No overdue follow-ups.</p>}
+          {due.slice(0,10).map(item => <button className="hotrow" key={item.id} onClick={() => go('inbox',item.id)}>
+            <Avatar name={item.name || item.phone || 'Customer'} channel={item.channel_type} />
+            <div style={{minWidth:0}}><b>{item.name || item.phone || 'Customer'}</b><div className="s">{item.followup_note || `Owner: ${item.owner_name}`}</div></div>
+            <span className="time">Due {new Date(item.followup_due_at).toLocaleString('en-IN',{dateStyle:'short',timeStyle:'short'})}</span>
+          </button>)}
+        </div>
+      </section>
+
+      <section className="card">
+        <div className="card-h"><h3>Conversions by channel and campaign</h3>
+          <label className="muted">Period <select className="select" value={reportDays} onChange={e => setReportDays(Number(e.target.value))}>
+            <option value={30}>30 days</option><option value={90}>90 days</option><option value={365}>365 days</option>
+          </select></label></div>
+        <p className="muted" style={{padding:'0 18px'}}>Conversion means a CRM stage of booked or converted, or a Positive Customer marked booked. Groups use the lead's first recorded campaign.</p>
+        <div className="tablewrap"><table><thead><tr><th>Channel</th><th>Campaign</th><th>Inquiries</th><th>Converted</th><th>Rate</th></tr></thead>
+          <tbody>{report.rows.map((row,index) => <tr key={`${row.channel_type}-${row.campaign}-${index}`}>
+            <td>{CHANNELS[row.channel_type]?.label || row.channel_type}</td><td>{row.campaign}</td><td>{row.inquiries}</td><td>{row.converted}</td>
+            <td>{row.inquiries ? Math.round(100*row.converted/row.inquiries) : 0}%</td></tr>)}
+          {!report.rows.length && <tr><td colSpan={5} className="muted">No inquiries in this period.</td></tr>}</tbody></table></div>
       </section>
 
       <section className="card">

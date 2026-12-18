@@ -177,6 +177,12 @@ CREATE TABLE IF NOT EXISTS conversations (
   UNIQUE (contact_id)
 );
 CREATE INDEX IF NOT EXISTS conv_business_idx ON conversations(business_id, last_message_at DESC);
+ALTER TABLE users ADD COLUMN IF NOT EXISTS last_auto_assigned_at timestamptz;
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS followup_due_at timestamptz;
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS followup_note text NOT NULL DEFAULT '';
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS followup_reminded_at timestamptz;
+CREATE INDEX IF NOT EXISTS conv_followup_due_idx ON conversations (business_id, followup_due_at)
+  WHERE followup_due_at IS NOT NULL;
 CREATE INDEX IF NOT EXISTS conv_business_rank_time_idx ON conversations
   (business_id, tag, last_message_at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS conv_summary_trgm_idx ON conversations USING gin (summary gin_trgm_ops);

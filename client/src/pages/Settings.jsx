@@ -157,7 +157,10 @@ export default function Settings({ me, setMe, say }) {
           <div className="intent-add"><button className="btn" onClick={addTheme}><Icon name="plus" />Add custom theme</button></div>
         </Panel>}
 
-        {tab === 'teams' && <Panel title="Teams" desc="Choose who may see salary and payment records.">
+        {tab === 'teams' && <Panel title="Teams" desc="Set lead assignment and payroll access.">
+          <Row label="Assign new leads automatically" desc="New inquiries and imported leads rotate across active Sales Executives. If none are active, they stay unassigned.">
+            <Switch on={s.teams.auto_assign} label="Automatically assign new leads" onChange={value => setS('teams', 'auto_assign', value)} />
+          </Row>
           <Row label="Manager payroll access" desc="Managers can see salaries, payment status, and export payroll when enabled.">
             <Switch on={s.teams.manager_can_view_payroll} label="Allow managers to view payroll" onChange={value => setS('teams', 'manager_can_view_payroll', value)} />
           </Row>

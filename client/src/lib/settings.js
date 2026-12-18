@@ -7,7 +7,7 @@ export const DEFAULT_SETTINGS = {
     after_hours_note: 'Our team is offline right now and will call you in the morning.',
   },
   media_catalog: { max_images_per_reply: 3, share_prices: true },
-  teams: { manager_can_view_payroll: false },
+  teams: { manager_can_view_payroll: false, auto_assign: true },
   privacy: { customer_days: 0, audit_days: 0, failed_job_days: 30 },
   positive_customers: {
     label: 'Positive Customers',

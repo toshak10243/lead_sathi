@@ -42,6 +42,7 @@ const mapConv = c => ({
   id: c.id, channel: c.channel_type, name: c.name || c.phone || 'Customer', phone: c.phone || '—',
   tag: c.tag, ai: c.ai_enabled, unread: c.unread, summary: c.summary, lead: c.lead_fields || {},
   assignedTo: c.assigned_to, assignedName: c.assigned_name,
+  followupDueAt: c.followup_due_at, followupNote: c.followup_note || '', followupRemindedAt: c.followup_reminded_at,
   crmState:c.crm_state || {}, alert: c.owner_alert, adSource: c.ad_source, lastAt: c.last_message_at, lastBody: c.last_body, lastSender: c.last_sender, test: !!c.is_test,
   messages: c.messages?.map(m => ({ id: m.id, sender: m.sender, body: m.body, at: m.created_at, status: m.status, error: m.error, media: m.media || [] })),
 });
@@ -131,6 +132,9 @@ export const realApi = {
     if ('assigned_to' in changes) body.assigned_to = changes.assigned_to;
     return call(`/api/conversations/${id}`, { method: 'PATCH', body });
   },
+  dueFollowups: () => call('/api/follow-ups/due'),
+  saveFollowup: (id, due_at, note) => call(`/api/conversations/${id}/follow-up`, { method:'PATCH', body:{ due_at, note } }),
+  conversionReport: days => call(`/api/reports/conversions?days=${days}`),
   testChat: text => call('/api/test-chat', { method: 'POST', body: { text } }),
   knowledge: () => call('/api/knowledge'),
   saveKnowledge: (content, structured) => call('/api/knowledge', { method: 'PUT', body: { content, structured } }),

@@ -26,6 +26,7 @@ import media from './media.js';
 import privacy from './privacy.js';
 import { callingReady, e164, placeOwnerFirstCall } from '../services/calling.js';
 import { channelHealth, failureInfo } from '../services/channel-health.js';
+import { assignNewLead } from '../services/lead-assignment.js';
 
 const r = Router();
 r.use(requireAuth);
@@ -48,6 +49,7 @@ const CONV_SELECT = `
          ${LEAD_RANK} AS sort_rank,
          to_char(c.last_message_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_at,
          c.assigned_to, assigned.name AS assigned_name,
+         c.followup_due_at, c.followup_note, c.followup_reminded_at,
          c.unread, c.last_message_at, c.created_at, c.crm_state,
          ct.name, ct.phone, (ct.external_id LIKE 'sample-%' OR ct.external_id LIKE 'test-%') AS is_test,
          (SELECT body FROM messages m WHERE m.conversation_id = c.id ORDER BY created_at DESC LIMIT 1) AS last_body,
@@ -243,6 +245,11 @@ r.patch('/team/:id', requireOwner, validate(updateTeamMemberSchema), async (req,
     WHERE id=$1 AND business_id=$2
     RETURNING id,name,email,phone,role,account_status,invite_accepted,to_char(joining_date,'YYYY-MM-DD') AS joining_date,
       monthly_salary,monthly_incentive,monthly_deductions`, values);
+  if (changes.account_status === 'inactive') {
+    await q('UPDATE conversations SET assigned_to=NULL WHERE business_id=$1 AND assigned_to=$2',[req.businessId,id]);
+    await q('UPDATE positive_customer_signals SET assigned_to=NULL WHERE business_id=$1 AND assigned_to=$2',[req.businessId,id]);
+    publish(req.businessId,'conversation',{assignmentChanged:true});
+  }
   if (current.role === 'owner' && ['name','email','phone'].some(key => changes[key] !== undefined)) {
     await q(`UPDATE businesses SET owner_name=COALESCE($2,owner_name),
       owner_email=COALESCE($3,owner_email), owner_phone=COALESCE($4,owner_phone)
@@ -276,6 +283,9 @@ r.delete('/team/:id', requireOwner, async (req, res) => {
     WHERE id=$1 AND business_id=$2 AND role<>'owner'
     RETURNING id`, [req.params.id,req.businessId]);
   if (!member) return res.sendStatus(404);
+  await q('UPDATE conversations SET assigned_to=NULL WHERE business_id=$1 AND assigned_to=$2',[req.businessId,member.id]);
+  await q('UPDATE positive_customer_signals SET assigned_to=NULL WHERE business_id=$1 AND assigned_to=$2',[req.businessId,member.id]);
+  publish(req.businessId,'conversation',{assignmentChanged:true});
   logAudit(req, { action: 'deactivate_team_member', entityType: 'team_member', entityId: member.id });
   res.sendStatus(204);
 });
@@ -385,6 +395,7 @@ r.post('/leads/import', requireOwnerOrManager, async (req, res) => {
              VALUES ($1, $2, $3, $4, $5, $6::jsonb, false, false) RETURNING id`,
             [req.businessId, existing.contactId, row.channel, row.status, row.notes, JSON.stringify(row.leadFields)]);
           existing.conversationId = conversation.rows[0].id;
+          await assignNewLead(db,req.businessId,existing.conversationId);
         }
         result.updated++;
       } else {
@@ -397,6 +408,7 @@ r.post('/leads/import', requireOwnerOrManager, async (req, res) => {
            VALUES ($1, $2, $3, $4, $5, $6::jsonb, false, false) RETURNING id`,
           [req.businessId, contact.rows[0].id, row.channel, row.status, row.notes, JSON.stringify(row.leadFields)]);
         existingByPhone.set(row.phone, { contactId: contact.rows[0].id, conversationId: conversation.rows[0].id });
+        await assignNewLead(db,req.businessId,conversation.rows[0].id);
         result.imported++;
       }
     }
@@ -438,6 +450,38 @@ r.get('/stats', async (req, res) => {
     WHERE c.business_id = $1 AND ($2::uuid IS NULL OR c.assigned_to=$2)
       AND cm.sender = 'customer' AND cm.created_at > now() - interval '7 days'`, [b,memberId]);
   res.json({ ...totals, avgReplySecs: reply?.secs ?? null, byDay });
+});
+
+// A due item belongs to the assigned teammate; unassigned items remain with the owner.
+r.get('/follow-ups/due', async (req,res) => {
+  const memberId=assignedOnly(req) ? req.user.uid : null;
+  const rows=await many(`SELECT c.id,c.followup_due_at,c.followup_note,c.assigned_to,
+      COALESCE(u.name,'Owner') AS owner_name,ct.name,ct.phone,c.channel_type,c.tag
+    FROM conversations c JOIN contacts ct ON ct.id=c.contact_id
+    LEFT JOIN users u ON u.id=c.assigned_to AND u.business_id=c.business_id
+    WHERE c.business_id=$1 AND c.followup_due_at IS NOT NULL AND c.followup_due_at<=now()
+      AND ($2::uuid IS NULL OR c.assigned_to=$2)
+    ORDER BY c.followup_due_at,c.id LIMIT 100`,[req.businessId,memberId]);
+  res.json(rows);
+});
+
+r.get('/reports/conversions', async (req,res) => {
+  const days=Number(req.query.days || 90);
+  if (![30,90,365].includes(days)) return res.status(400).json({error:'Choose 30, 90, or 365 days.'});
+  const memberId=assignedOnly(req) ? req.user.uid : null;
+  const rows=await many(`WITH source AS (
+    SELECT c.id,c.channel_type,
+      left(COALESCE(NULLIF(c.ad_source->>'campaign',''),NULLIF(c.ad_source->>'campaign_name',''),
+        NULLIF(c.ad_source->>'ad_name',''),'Unattributed'),100) AS campaign,
+      (c.crm_state->>'stage' IN ('booked','converted') OR EXISTS (
+        SELECT 1 FROM positive_customer_signals s WHERE s.conversation_id=c.id AND s.status='booked')) AS converted
+    FROM conversations c WHERE c.business_id=$1 AND c.created_at>=now()-($2 * interval '1 day')
+      AND ($3::uuid IS NULL OR c.assigned_to=$3)
+  ) SELECT channel_type,campaign,count(*)::int AS inquiries,
+      count(*) FILTER (WHERE converted)::int AS converted
+    FROM source GROUP BY channel_type,campaign ORDER BY inquiries DESC,channel_type,campaign LIMIT 100`,
+  [req.businessId,days,memberId]);
+  res.json({days,rows});
 });
 
 // ---------- Conversations ----------
@@ -641,6 +685,24 @@ r.patch('/conversations/:id', validate(updateConversationSchema), async (req, re
   await enqueueCrmSync(req.businessId,conv.id,'tag_updated');
   publish(req.businessId,'conversation',{conversationId:conv.id});
   res.json(conv);
+});
+
+r.patch('/conversations/:id/follow-up', async (req,res) => {
+  const due=req.body?.due_at;
+  const note=req.body?.note;
+  if (due !== null && (typeof due !== 'string' ||
+    !/^20\d\d-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d{1,3})?)?(?:Z|[+-]\d\d:\d\d)$/.test(due) ||
+    !Number.isFinite(Date.parse(due)))) return res.status(400).json({error:'Choose a valid follow-up date and time, or clear it.'});
+  if (note !== undefined && (typeof note !== 'string' || note.length>500)) return res.status(400).json({error:'Follow-up note must be under 500 characters.'});
+  const values=[req.params.id,req.businessId,due,note?.trim() || '',assignedOnly(req) ? req.user.uid : null];
+  const row=await one(`UPDATE conversations SET followup_due_at=$3,followup_note=$4,
+    followup_reminded_at=NULL WHERE id=$1 AND business_id=$2
+      AND ($5::uuid IS NULL OR assigned_to=$5)
+    RETURNING id,followup_due_at,followup_note,followup_reminded_at`,values);
+  if (!row) return res.sendStatus(404);
+  logAudit(req,{action:due ? 'schedule_followup':'complete_followup',entityType:'conversation',entityId:row.id});
+  publish(req.businessId,'conversation',{conversationId:row.id});
+  res.json(row);
 });
 
 // ---------- Positive Customers ----------

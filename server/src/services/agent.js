@@ -10,6 +10,7 @@ import { aiQueue } from './queue.js';
 
 import { enqueueCrmSync } from './crm.js';
 import { customerName, customerPhone } from './identity.js';
+import { assignNewLead } from './lead-assignment.js';
 import { formatCatalogKnowledge, rankCatalogForKnowledge, sanitizeCatalogReply, selectCatalogMedia } from './catalog-matching.js';
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -33,9 +34,10 @@ async function upsertConversation({ businessId, channelType, externalId, name, p
       `INSERT INTO conversations (business_id, contact_id, channel_type, ad_source)
        VALUES ($1,$2,$3,$4)
        ON CONFLICT (contact_id) DO UPDATE SET ad_source = COALESCE(conversations.ad_source, EXCLUDED.ad_source)
-       RETURNING *`,
+       RETURNING *, (xmax = 0) AS inserted`,
       [businessId, contact.id, channelType, adSource || null]);
     const conv = convRes.rows[0];
+    if (conv.inserted) conv.assigned_to=await assignNewLead(client,businessId,conv.id);
 
     return { contact, conv };
   });

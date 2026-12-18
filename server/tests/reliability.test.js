@@ -272,9 +272,59 @@ test('sales pilot reliability',async t => {
     assert.equal((await request(`/api/conversations/${teamConversation}`,{method:'PATCH',body:{assigned_to:salesInvite.data.id}})).status,200);
     assert.equal((await request('/api/conversations',{auth:salesToken})).data.items.some(conv=>conv.id===teamConversation),true);
 
+    const secondSales=(await pool.query(`INSERT INTO users
+      (business_id,name,email,password_hash,role,account_status,invite_accepted,email_verified_at)
+      SELECT business_id,'Second Sales',$2,password_hash,'sales_executive','active',true,now()
+      FROM users WHERE id=$1 RETURNING id`,[salesInvite.data.id,`second-${randomUUID()}@example.test`])).rows[0].id;
+    const workflow=await request('/api/leads/import',{method:'POST',body:{duplicateMode:'skip',rows:[
+      {name:'Workflow A',phone:'7998123001'}, {name:'Workflow B',phone:'7998123002'},
+      {name:'Workflow C',phone:'7998123003'},
+    ]}});
+    assert.equal(workflow.status,200);
+    const assigned=(await pool.query(`SELECT c.id,c.assigned_to,ct.phone FROM conversations c
+      JOIN contacts ct ON ct.id=c.contact_id WHERE c.business_id=$1 AND ct.phone=ANY($2::text[])
+      ORDER BY ct.phone`,[businessId,['7998123001','7998123002','7998123003']])).rows;
+    assert.equal(assigned.length,3);
+    assert.equal(assigned[0].assigned_to,assigned[2].assigned_to);
+    assert.notEqual(assigned[0].assigned_to,assigned[1].assigned_to);
+    assert.deepEqual(new Set(assigned.map(row=>row.assigned_to)),new Set([salesInvite.data.id,secondSales]));
+    assert.equal((await request('/api/settings',{method:'PUT',body:{settings:{teams:{auto_assign:false}}}})).status,200);
+    assert.equal((await request('/api/leads/import',{method:'POST',body:{duplicateMode:'skip',rows:[
+      {name:'Manual queue',phone:'7998123004'},
+    ]}})).status,200);
+    const manual=(await pool.query(`SELECT c.assigned_to FROM conversations c JOIN contacts ct ON ct.id=c.contact_id
+      WHERE ct.business_id=$1 AND ct.phone='7998123004'`,[businessId])).rows[0];
+    assert.equal(manual.assigned_to,null);
+    assert.equal((await request('/api/settings',{method:'PUT',body:{settings:{teams:{auto_assign:true}}}})).status,200);
+    const owned=assigned.find(row=>row.assigned_to===salesInvite.data.id);
+    const other=assigned.find(row=>row.assigned_to===secondSales);
+    assert.equal((await request(`/api/conversations/${other.id}/follow-up`,{method:'PATCH',auth:salesToken,
+      body:{due_at:new Date(Date.now()-3600000).toISOString(),note:'Call tomorrow'}})).status,404);
+    assert.equal((await request(`/api/conversations/${owned.id}/follow-up`,{method:'PATCH',auth:salesToken,
+      body:{due_at:new Date(Date.now()-3600000).toISOString(),note:'Discuss budget'}})).status,200);
+    assert.equal((await request('/api/follow-ups/due',{auth:salesToken})).data.some(row=>row.id===owned.id),true);
+    assert.equal((await request('/api/follow-ups/due',{auth:salesToken})).data.some(row=>row.id===other.id),false);
+    const {remindDueFollowups}=await import('../src/services/followups.js');
+    assert.ok(await remindDueFollowups()>=1);
+    await remindDueFollowups();
+    const notices=(await pool.query("SELECT count(*)::int n FROM notifications WHERE conversation_id=$1 AND kind='followup_overdue'",[owned.id])).rows[0].n;
+    assert.equal(notices,1);
+    await pool.query(`UPDATE conversations SET ad_source=$2,crm_state=$3 WHERE id=$1`,
+      [owned.id,{campaign:'Winter Sale'},{stage:'booked'}]);
+    const report=await request('/api/reports/conversions?days=30',{auth:salesToken});
+    assert.equal(report.status,200);
+    assert.equal(report.data.rows.find(row=>row.campaign==='Winter Sale')?.converted,1);
+    assert.equal((await request(`/api/conversations/${owned.id}/follow-up`,{method:'PATCH',auth:salesToken,
+      body:{due_at:null}})).status,200);
+    assert.equal((await request('/api/follow-ups/due',{auth:salesToken})).data.some(row=>row.id===owned.id),false);
+    await pool.query('DELETE FROM contacts WHERE phone=ANY($1::text[]) AND business_id=$2',
+      [['7998123001','7998123002','7998123003','7998123004'],businessId]);
+    await pool.query('DELETE FROM users WHERE id=$1',[secondSales]);
+
     assert.equal((await request('/api/settings',{method:'PUT',body:{name:'Wrong'},auth:managerToken})).status,403);
     assert.equal((await request('/api/integrations/deliveries',{auth:salesToken})).status,403);
     await request(`/api/team/${salesInvite.data.id}`,{method:'DELETE'});
+    assert.equal((await pool.query('SELECT assigned_to FROM conversations WHERE id=$1',[teamConversation])).rows[0].assigned_to,null);
     assert.equal((await request('/api/me',{auth:salesToken})).status,401);
     const another=await request('/auth/signup',{method:'POST',body:{businessName:'Other',email:'other@example.test',password:'other-pass-123'}});
     assert.equal(another.status,201);

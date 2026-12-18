@@ -294,6 +294,17 @@ export const demoApi = {
       nextCursor: offset + limit < filtered.length ? String(offset + limit) : null };
   },
   async conversation(id) { await wait(40); const c = find(id); c.unread = false; return clone(c); },
+  async dueFollowups() { await wait(); return clone(convs.filter(c => c.followupDueAt && new Date(c.followupDueAt)<=new Date())
+    .map(c => ({ id:c.id,name:c.name,phone:c.phone,channel_type:c.channel,tag:c.tag,
+      followup_due_at:c.followupDueAt,followup_note:c.followupNote || '',owner_name:team.find(u => u.id===c.assigned_to)?.name || 'Owner' }))); },
+  async saveFollowup(id,due_at,note) { const c=find(id); c.followupDueAt=due_at; c.followupNote=note; emit('conversation',{conversationId:id}); return {followup_due_at:due_at,followup_note:note}; },
+  async conversionReport(days=90) { await wait(); const groups=new Map(); for (const c of convs) {
+    if (Date.now()-new Date(c.messages[0]?.at || c.lastAt)>days*864e5) continue;
+    const campaign=c.adSource?.campaign || c.adSource?.headline || 'Unattributed';
+    const key=`${c.channel}|${campaign}`; const row=groups.get(key) || {channel_type:c.channel,campaign,inquiries:0,converted:0};
+    row.inquiries++; if (c.crmState?.stage==='booked' || c.crmState?.stage==='converted') row.converted++;
+    groups.set(key,row);
+  } return {days,rows:[...groups.values()]}; },
   async callLogs(id, offset = 0) { await wait(); return clone(callItems.filter(item => item.conversation_id === id).sort((a, b) => new Date(b.started_at) - new Date(a.started_at)).slice(offset, offset + 50)); },
   async createCallLog(id, via) {
     const c = find(id);

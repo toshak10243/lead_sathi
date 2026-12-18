@@ -28,6 +28,7 @@ The connector layer is present in the current code. Run `npm run db:migrate` aga
 - Added GitHub CI for migrations, server/client tests, build, and a PostgreSQL backup/restore drill. A terminal-job alert worker checks inbound, intent, CRM and in-memory AI failures every minute when `ALERT_WEBHOOK_URL` is configured.
 - Added owner-only customer JSON export/deletion and configurable customer, audit and failed-webhook retention. Access scope and remaining external-data limits are in [PRIVACY_CONTROLS.md](PRIVACY_CONTROLS.md).
 - Added channel token health checks, expiry and permission failure status, recent failed message reasons, and owner replay for tenant-scoped failed inbound jobs. See [CHANNEL_OPERATIONS.md](CHANNEL_OPERATIONS.md).
+- Added round-robin assignment for new inbound and CSV leads, human follow-up ownership with overdue dashboard reminders, and conversion reporting by channel/campaign. See [LEAD_WORKFLOW.md](LEAD_WORKFLOW.md).
 
 ## Verification
 
@@ -49,6 +50,7 @@ The checks above did not deploy or modify a live site. They do not establish whe
 6. If using the Nivaas bridge, deploy its matching receiver change (or apply `integrations/nivaas-bridge.patch` to the corresponding source), restart Nivaas, and run its receiver test in that environment. The local receiver test was skipped in the verification above.
 7. Set `ALERT_WEBHOOK_URL` to the operator's HTTPS webhook and test one terminal failure notification. Restart LeadSathi and verify `/readyz` and alert delivery. For a configured CRM, use Settings -> Integrations -> Send lead to CRM; this intentionally creates or updates a remote record. Check the delivery status and remote fields. For Nivaas, also verify assignment and a pending visit.
 8. Perform a controlled real WhatsApp inbound/reply/delivery/takeover/follow-up test before onboarding paying users. Also verify actual media delivery, a call attempt, and the connected CRM. Verify an unavailable CRM creates pending/failed status and retry recovery. Test a process restart while jobs are pending.
+9. Confirm active Sales Executives receive new leads in rotation, overdue follow-ups appear for their assignee and the owner, and booked CRM/Positive Customer records appear in Home conversion reporting. The reminder worker checks every 10 minutes and needs a running server.
 
 ## Limits that remain before a broad self-serve launch
 

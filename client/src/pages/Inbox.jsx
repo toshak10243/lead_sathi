@@ -89,7 +89,7 @@ export default function Inbox({ me, openId, setOpenId, say }) {
         />
       ) : <section className="ichat" />}
       {conv && <LeadPanel conv={conv} fields={FIELDS} me={me} onClose={() => setLeadOpen(false)}
-        onDeleted={() => { setConv(null); setOpenId(null); setLeadOpen(false); loadList(); }} say={say} />}
+        onSaved={() => loadConv(conv.id)} onDeleted={() => { setConv(null); setOpenId(null); setLeadOpen(false); loadList(); }} say={say} />}
     </div>
   );
 }
@@ -196,10 +196,30 @@ function Chat({ conv, typing, say, onBack, onLead, onToggleAi }) {
   );
 }
 
-function LeadPanel({ conv, fields: FIELDS, me, onClose, onDeleted, say }) {
+function LeadPanel({ conv, fields: FIELDS, me, onClose, onDeleted, onSaved, say }) {
   const filled = FIELDS.filter(([k]) => conv.lead?.[k]).length;
   const asked = conv.messages?.filter(m => m.sender === 'ai').length || 0;
   const first = conv.messages?.[0];
+  const localDateTime = value => {
+    if (!value) return '';
+    const date=new Date(value);
+    return new Date(date.getTime()-date.getTimezoneOffset()*60000).toISOString().slice(0,16);
+  };
+  const [dueAt,setDueAt]=useState(localDateTime(conv.followupDueAt));
+  const [note,setNote]=useState(conv.followupNote || '');
+  const [saving,setSaving]=useState(false);
+  useEffect(() => { setDueAt(localDateTime(conv.followupDueAt)); setNote(conv.followupNote || ''); },[conv.id,conv.followupDueAt,conv.followupNote]);
+  const saveFollowup=async complete => {
+    if (!complete && (!dueAt || !Number.isFinite(new Date(dueAt).getTime()))) return say?.('Choose a follow-up date and time');
+    setSaving(true);
+    try {
+      const result=await api.saveFollowup(conv.id,complete ? null : new Date(dueAt).toISOString(),complete ? '' : note);
+      setDueAt(localDateTime(result.followup_due_at)); setNote(result.followup_note || '');
+      onSaved?.();
+      say?.(complete ? 'Follow-up completed' : 'Follow-up scheduled');
+    } catch (error) { say?.(error.message); }
+    finally { setSaving(false); }
+  };
   return (
     <aside className="ilead" aria-label="Lead details">
       <button className="btn ghost sm leadbtn" style={{ alignSelf: 'flex-end' }} onClick={onClose}><Icon name="x" />Close</button>
@@ -220,6 +240,15 @@ function LeadPanel({ conv, fields: FIELDS, me, onClose, onDeleted, say }) {
       </div>}
 
       {conv.crmState?.stage && <div className="note"><b>CRM stage: {conv.crmState.stage.replaceAll('_',' ')}</b>{conv.crmState.assigned_to && <p>Assigned to: {conv.crmState.assigned_to}</p>}{['booked','lost','opted_out'].includes(conv.crmState.stage)&&<p>Automated replies are stopped. Reopen this lead in the CRM before resuming AI.</p>}</div>}
+      <div className="followup-card">
+        <b>Human follow-up</b>
+        <span className="muted">Owner: {conv.assignedName || 'Business owner'}</span>
+        <label>Due date and time<input className="input" type="datetime-local" value={dueAt} onChange={e => setDueAt(e.target.value)} /></label>
+        <label>Note<input className="input" maxLength={500} value={note} onChange={e => setNote(e.target.value)} placeholder="What should the owner do?" /></label>
+        {dueAt && new Date(dueAt)<new Date() && <span className="alert">Overdue</span>}
+        <div className="row"><button className="btn sm" disabled={saving} onClick={() => saveFollowup(false)}>Save follow-up</button>
+          {conv.followupDueAt && <button className="btn sm" disabled={saving} onClick={() => saveFollowup(true)}>Mark done</button>}</div>
+      </div>
       {conv.alert && <div className="alert"><Icon name="alert" /><div><b>Owner alert</b>{conv.alert}</div></div>}
 
       <div><div className="eyebrow" style={{ marginBottom: 8 }}>AI summary</div><div className="summary">{conv.summary || 'The AI will write a summary as the chat goes on.'}</div></div>

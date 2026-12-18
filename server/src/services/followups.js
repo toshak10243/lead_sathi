@@ -1,8 +1,26 @@
 // Every 10 minutes: if a customer went quiet after the AI's last message, send a gentle follow-up.
 // Respects Settings → Follow-ups, and only inside Meta's 24-hour window (no template needed).
-import { many } from '../db.js';
+import { many, q } from '../db.js';
 import { aiRespond } from './agent.js';
 import { settingsOf } from '../settings.js';
+import { notifyOwner } from './notify.js';
+
+export async function remindDueFollowups() {
+  const rows=await many(`UPDATE conversations c SET followup_reminded_at=now()
+    WHERE c.id IN (SELECT id FROM conversations WHERE followup_due_at<=now()
+      AND followup_reminded_at IS NULL ORDER BY followup_due_at LIMIT 50 FOR UPDATE SKIP LOCKED)
+    RETURNING c.id,c.business_id,c.followup_due_at,c.assigned_to`);
+  for (const row of rows) {
+    try {
+      await notifyOwner(row.business_id,row.id,'followup_overdue',
+        `Follow-up overdue for lead ${row.id}. Open the lead to contact the customer.`);
+    } catch {
+      await q('UPDATE conversations SET followup_reminded_at=NULL WHERE id=$1 AND followup_due_at=$2',
+        [row.id,row.followup_due_at]);
+    }
+  }
+  return rows.length;
+}
 
 async function tick() {
   const rows = await many(`
@@ -29,7 +47,7 @@ export function startFollowups() {
   const timer = setInterval(async () => {
     if (running) return;
     running = true;
-    try { await tick(); } catch { console.error('[followups] Worker failed'); }
+    try { await remindDueFollowups(); await tick(); } catch { console.error('[followups] Worker failed'); }
     finally { running = false; }
   }, 10 * 60 * 1000);
   timer.unref();

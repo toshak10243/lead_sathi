@@ -2,6 +2,8 @@
 
 CRM setup supports reusable connectors, custom field mapping, encrypted API credentials and signed return callbacks. See [CRM_CONNECTORS.md](CRM_CONNECTORS.md) for supported integrations and setup, and [RELEASE_READINESS.md](RELEASE_READINESS.md) for the current deployment checklist and known limits.
 
+New leads can rotate across active Sales Executives. The lead card supports owned follow-ups and overdue reminders, and Home shows conversions by channel and campaign. Setup and definitions are in [LEAD_WORKFLOW.md](LEAD_WORKFLOW.md).
+
 Business का ad चला → customer ने WhatsApp / Instagram / Messenger / Lead form / website पर message किया → **AI तुरंत reply करता है, lead qualify करता है, hot lead पर owner को alert भेजता है।** Owner जब चाहे chat अपने हाथ में ले सकता है।
 
 ```
