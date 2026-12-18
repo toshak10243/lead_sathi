@@ -8,6 +8,7 @@ export const DEFAULT_SETTINGS = {
   },
   media_catalog: { max_images_per_reply: 3, share_prices: true },
   teams: { manager_can_view_payroll: false },
+  privacy: { customer_days: 0, audit_days: 0, failed_job_days: 30 },
   positive_customers: {
     label: 'Positive Customers',
     positive_score_threshold: 50,

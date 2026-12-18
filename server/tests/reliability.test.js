@@ -227,6 +227,9 @@ test('sales pilot reliability',async t => {
     assert.equal(managerRow.monthly_salary,undefined);
     assert.equal(managerRow.payment_status,undefined);
     assert.equal((await request('/api/team/payroll.csv?month=2026-12',{auth:managerToken})).status,403);
+    assert.equal((await request(`/api/privacy/customers/${teamConversation}/export`,{auth:managerToken})).status,403);
+    assert.equal((await request('/api/media',{auth:managerToken})).status,200);
+    assert.equal((await request('/api/media/products',{method:'POST',auth:managerToken,body:{name:'Blocked product'}})).status,403);
     const ownerRow=(await request('/api/team?month=2026-12')).data.find(member=>member.id===userId);
     assert.equal(ownerRow.role,'owner');
     assert.equal((await request(`/api/team/${userId}`,{method:'PATCH',body:{monthly_salary:10000}})).status,200);
@@ -254,6 +257,9 @@ test('sales pilot reliability',async t => {
     const salesToken=jwtFromCookie(await verifyFromEmail('sales@example.test'));
     assert.equal((await request('/auth/login',{method:'POST',auth:null,body:{email:'sales@example.test',password:'sales-pass-123'}})).status,200);
     assert.equal((await request('/api/team',{auth:salesToken})).status,403);
+    assert.equal((await request('/api/media',{auth:salesToken})).status,403);
+    assert.equal((await request(`/api/privacy/customers/${teamConversation}/export`,{auth:salesToken})).status,403);
+    assert.equal((await request(`/api/privacy/customers/${teamConversation}`,{method:'DELETE',auth:salesToken})).status,403);
     assert.equal((await request('/api/channels',{auth:salesToken})).status,403);
     assert.equal((await request('/api/settings',{method:'PUT',auth:salesToken,body:{name:'Forbidden'}})).status,403);
     assert.deepEqual((await request('/api/me',{auth:salesToken})).data.business.settings,{});
@@ -272,6 +278,55 @@ test('sales pilot reliability',async t => {
     const otherToken=jwtFromCookie(await verifyFromEmail('other@example.test'));
     assert.deepEqual((await request('/api/integrations/deliveries',{auth:otherToken})).data,[]);
     assert.equal((await request(`/api/conversations/${conversationId}/calls`,{auth:otherToken})).status,404);
+    assert.equal((await request(`/api/privacy/customers/${teamConversation}/export`,{auth:otherToken})).status,404);
+  });
+  await t.test('customer privacy export, deletion and retention stay tenant scoped',async()=>{
+    const phone='9876501234';
+    const contacts=[];
+    const conversations=[];
+    for (const [channel,storedPhone] of [['website',phone],['whatsapp',`+91 ${phone}`]]) {
+      const contact=(await pool.query(`INSERT INTO contacts(business_id,channel_type,external_id,name,phone)
+        VALUES ($1,$2,$3,'Privacy Customer',$4) RETURNING id`,[businessId,channel,`privacy-${randomUUID()}`,storedPhone])).rows[0];
+      const conversation=(await pool.query(`INSERT INTO conversations(business_id,contact_id,channel_type)
+        VALUES ($1,$2,$3) RETURNING id`,[businessId,contact.id,channel])).rows[0];
+      contacts.push(contact.id); conversations.push(conversation.id);
+      await pool.query(`INSERT INTO messages(conversation_id,sender,body) VALUES ($1,'customer','Private chat text')`,[conversation.id]);
+    }
+    await pool.query(`INSERT INTO call_logs(business_id,conversation_id,caller_name,phone,via)
+      VALUES ($1,$2,'Owner',$3,'phone')`,[businessId,conversations[0],phone]);
+    const exported=await request(`/api/privacy/customers/${conversations[0]}/export`);
+    assert.equal(exported.status,200);
+    assert.equal(exported.data.contacts.length,2);
+    assert.equal(exported.data.conversations.length,2);
+    assert.equal(exported.data.messages.length,2);
+    assert.equal(exported.data.calls.length,1);
+    const removed=await request(`/api/privacy/customers/${conversations[0]}`,{method:'DELETE'});
+    assert.equal(removed.status,200);
+    assert.equal(removed.data.deleted_conversations,2);
+    assert.equal((await request(`/api/privacy/customers/${conversations[0]}/export`)).status,404);
+    assert.equal((await pool.query('SELECT count(*)::int AS n FROM contacts WHERE id=ANY($1::uuid[])',[contacts])).rows[0].n,0);
+    assert.equal((await pool.query('SELECT count(*)::int AS n FROM messages WHERE conversation_id=ANY($1::uuid[])',[conversations])).rows[0].n,0);
+    const oldContact=(await pool.query(`INSERT INTO contacts(business_id,channel_type,external_id,name,phone)
+      VALUES ($1,'website',$2,'Expired Customer','9876501235') RETURNING id`,[businessId,`privacy-${randomUUID()}`])).rows[0];
+    const oldConv=(await pool.query(`INSERT INTO conversations(business_id,contact_id,channel_type,last_message_at)
+      VALUES ($1,$2,'website',now()-interval '60 days') RETURNING id`,[businessId,oldContact.id])).rows[0];
+    const shared=[];
+    for (const [channel,age] of [['website','60 days'],['whatsapp','1 day']]) {
+      const contact=(await pool.query(`INSERT INTO contacts(business_id,channel_type,external_id,name,phone)
+        VALUES ($1,$2,$3,'Shared phone','9876501236') RETURNING id`,[businessId,channel,`privacy-${randomUUID()}`])).rows[0];
+      const conv=(await pool.query(`INSERT INTO conversations(business_id,contact_id,channel_type,last_message_at)
+        VALUES ($1,$2,$3,now()-$4::interval) RETURNING id`,[businessId,contact.id,channel,age])).rows[0];
+      shared.push(conv.id);
+    }
+    assert.equal((await request('/api/settings',{method:'PUT',body:{settings:{privacy:{customer_days:30,audit_days:0,failed_job_days:30}}}})).status,200);
+    const rawJob=(await pool.query(`INSERT INTO inbound_jobs(fingerprint,body,status,created_at)
+      VALUES ($1,'{"private":"payload"}'::jsonb,'failed',now()-interval '31 days') RETURNING id`,[randomUUID()])).rows[0];
+    const {runRetention}=await import('../src/services/privacy.js');
+    await runRetention();
+    assert.equal((await request(`/api/privacy/customers/${oldConv.id}/export`)).status,404);
+    assert.equal((await request(`/api/privacy/customers/${shared[0]}/export`)).data.conversations.length,2);
+    assert.deepEqual((await pool.query('SELECT body FROM inbound_jobs WHERE id=$1',[rawJob.id])).rows[0].body,{});
+    assert.equal((await request('/api/settings',{method:'PUT',body:{settings:{privacy:{customer_days:0}}}})).status,200);
   });
   await t.test('webhook target policy rejects private and unsafe destinations',async()=>{
     const {webhookTarget,publicAddress}=await import('../src/services/webhook-http.js');

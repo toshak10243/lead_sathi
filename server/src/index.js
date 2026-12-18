@@ -12,6 +12,7 @@ import api from './routes/api.js';
 import widget from './routes/widget.js';
 import { startFollowups } from './services/followups.js';
 import { startJobAlerts } from './services/job-alerts.js';
+import { startRetention } from './services/privacy.js';
 
 import helmet from 'helmet';
 import { logger, requestLogger } from './services/logger.js';
@@ -95,13 +96,14 @@ const stopIntent = process.env.NODE_ENV === 'test' ? () => {} : startIntentWorke
 const stopCrm = process.env.NODE_ENV === 'test' ? () => {} : startCrmWorker();
 const stopFollowups = process.env.NODE_ENV === 'test' ? () => {} : startFollowups();
 const stopJobAlerts = process.env.NODE_ENV === 'test' ? () => {} : startJobAlerts();
+const stopRetention = process.env.NODE_ENV === 'test' ? () => {} : startRetention();
 export const server = app.listen(config.port, () => {
   logger.info(`LeadSathi Enterprise Server live on port :${config.port}`);
   logger.info(`Meta webhook URL → ${config.publicUrl}/webhooks/meta`);
 });
 
 async function shutdown() {
-  stopInbound(); stopIntent(); stopCrm(); stopFollowups(); stopJobAlerts();
+  stopInbound(); stopIntent(); stopCrm(); stopFollowups(); stopJobAlerts(); stopRetention();
   server.close();
   await pool.end();
   process.exit(0);

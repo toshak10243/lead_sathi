@@ -224,6 +224,8 @@ h1,h2,h3{font-family:var(--f-display);margin:0;letter-spacing:-.02em;text-wrap:b
 
 .ilead{border-left:1px solid var(--line);background:var(--panel);overflow-y:auto;min-height:0;padding:20px;display:flex;flex-direction:column;gap:18px}
 .ilead-top{display:flex;gap:12px;align-items:center}
+.privacy-actions{display:flex;gap:8px;flex-wrap:wrap}
+.privacy-actions .btn:last-child{color:var(--red,#b42318)}
 .ilead-top b{font-size:17px;display:block;line-height:1.25}
 .phone{font-family:var(--f-mono);font-size:12px;color:var(--ink-3);user-select:all}
 .call-button{flex:none}

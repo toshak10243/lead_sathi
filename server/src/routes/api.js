@@ -23,12 +23,15 @@ import {
   salaryPaymentSchema, validate,
 } from '../middleware/validator.js';
 import media from './media.js';
+import privacy from './privacy.js';
 import { callingReady, e164, placeOwnerFirstCall } from '../services/calling.js';
 
 const r = Router();
 r.use(requireAuth);
+r.use((_req,res,next) => { res.set('Cache-Control','private, no-store'); next(); });
 r.use('/integrations', requireOwnerOrManager, integrations);
 r.use('/media', requireOwnerOrManager, media);
+r.use('/privacy', requireOwner, privacy);
 
 const assignedOnly = req => ['sales_executive','support'].includes(req.user.role);
 const inviteHash = token => createHash('sha256').update(token).digest('hex');

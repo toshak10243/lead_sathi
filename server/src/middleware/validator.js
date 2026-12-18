@@ -13,6 +13,11 @@ export const settingsSchema = z.object({
     share_prices: z.boolean(),
   }),
   teams: z.object({ manager_can_view_payroll: z.boolean() }),
+  privacy: z.object({
+    customer_days: z.number().int().min(0).max(3650),
+    audit_days: z.number().int().min(0).max(3650),
+    failed_job_days: z.number().int().min(1).max(365),
+  }),
   positive_customers: z.object({
     label: z.string().trim().min(1).max(40),
     positive_score_threshold: z.number().int().min(0).max(1000),

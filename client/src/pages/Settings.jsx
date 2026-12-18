@@ -8,6 +8,7 @@ import { fieldsFor } from '../lib/fields.js';
 const TABS = [
   ['business', 'Business', 'home'], ['ai', 'AI agent', 'spark'], ['hours', 'Working hours', 'clock'], ['followups', 'Follow-ups', 'refresh'],
   ['alerts', 'Alerts', 'bell'], ['positive-customers', 'Positive Customers', 'spark'], ['teams', 'Teams', 'users'],
+  ['privacy', 'Privacy', 'shield'],
   ['integrations', 'Integrations', 'link'], ['plan', 'Plan & usage', 'card'],
 ];
 const DAYS = [['mon', 'Mon'], ['tue', 'Tue'], ['wed', 'Wed'], ['thu', 'Thu'], ['fri', 'Fri'], ['sat', 'Sat'], ['sun', 'Sun']];
@@ -168,6 +169,19 @@ export default function Settings({ me, setMe, say }) {
             <CrmDeliveries dirty={false} say={say} owner={me?.user?.role==='owner'} />
           </CrmConnector>
           <Row label="Export all leads" desc="Download your data as CSV"><button className="btn" onClick={()=>api.exportCsv().catch(e=>say(e.message))}>Download CSV</button></Row>
+        </Panel>}
+
+        {tab === 'privacy' && <Panel title="Privacy and retention" desc="Choose how long LeadSathi keeps inactive customer records. Zero disables automatic removal.">
+          <Row label="Customer records" desc="Days since the last message; linked chats with the same phone number are removed together.">
+            <input className="input" type="number" min="0" max="3650" value={s.privacy.customer_days} onChange={e => setS('privacy','customer_days',Number(e.target.value))} aria-label="Customer retention days" />
+          </Row>
+          <Row label="Audit activity" desc="Days to keep activity logs; zero keeps them until manually removed.">
+            <input className="input" type="number" min="0" max="3650" value={s.privacy.audit_days} onChange={e => setS('privacy','audit_days',Number(e.target.value))} aria-label="Audit retention days" />
+          </Row>
+          <Row label="Failed webhook payloads" desc="Days to keep failed inbound bodies. The shortest period across businesses applies to the shared queue.">
+            <input className="input" type="number" min="1" max="365" value={s.privacy.failed_job_days} onChange={e => setS('privacy','failed_job_days',Number(e.target.value))} aria-label="Failed webhook retention days" />
+          </Row>
+          <p className="muted">Retention runs hourly. Export or delete a customer from their lead card. External CRMs, Meta, backups, and catalog files need separate handling.</p>
         </Panel>}
 
         {tab === 'plan' && <Plan me={me} biz={biz} />}

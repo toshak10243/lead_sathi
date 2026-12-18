@@ -171,6 +171,15 @@ export const realApi = {
     const a = Object.assign(document.createElement('a'), { href: url, download: 'leads.csv' });
     a.click(); setTimeout(() => URL.revokeObjectURL(url), 2000);
   },
+  async exportCustomer(id) {
+    const res = await fetch(`${BASE}/api/privacy/customers/${encodeURIComponent(id)}/export`,
+      { cache:'no-store', credentials:'include' });
+    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'Customer export failed');
+    const url = URL.createObjectURL(await res.blob());
+    const a = Object.assign(document.createElement('a'), { href:url, download:`customer-${id}.json` });
+    a.click(); setTimeout(() => URL.revokeObjectURL(url),2000);
+  },
+  deleteCustomer: id => call(`/api/privacy/customers/${encodeURIComponent(id)}`, { method:'DELETE' }),
   importLeads: (rows, duplicateMode) => call('/api/leads/import', { method: 'POST', body: { rows, duplicateMode } }),
   crmConnection: () => call('/api/integrations/connection'),
   saveCrmConnection: body => call('/api/integrations/connection',{method:'PUT',body}),

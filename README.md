@@ -116,9 +116,11 @@ Meta channel tokens and connector credentials are encrypted before storage; `/wi
 - [ ] Run `npm run db:backup`, restore the archive into an empty disposable database with `npm run db:restore-drill -- /path/to/backup.dump`, then run `npm run db:migrate` against the intended database. Do not run `db:seed` in production.
 - [ ] Run the server and client checks below, then test real inbound messages, replies, delivery status, media, handoff and CRM sync with the connected accounts.
 - [ ] Keep one application instance until `services/events.js` uses shared event distribution; server-sent updates are currently process-local.
-- [ ] Schedule backups, retain encrypted copies off-host, rehearse a production restore, set `ALERT_WEBHOOK_URL` and alert ownership, and arrange retention/deletion controls and privacy/terms documents before a broad launch.
+- [ ] Schedule backups, retain encrypted copies off-host, rehearse a production restore, set `ALERT_WEBHOOK_URL` and alert ownership, configure and verify Privacy retention periods, and arrange privacy/terms documents before a broad launch.
 
 For detailed rollout steps and remaining limits, see [RELEASE_READINESS.md](RELEASE_READINESS.md).
+
+Customer export/deletion, retention settings, and the sensitive-data access matrix are documented in [PRIVACY_CONTROLS.md](PRIVACY_CONTROLS.md).
 
 ### Deployment and recovery
 
@@ -140,6 +142,8 @@ Set `ALERT_WEBHOOK_URL` to an operator-owned HTTPS endpoint to receive terminal 
 | GET | /api/me, /api/stats | business + dashboard numbers |
 | GET | /api/conversations?tag=hot&q=...&limit=25&cursor=... | server-side lead search, status filter and cursor pagination; returns `items`, `total`, `counts`, `nextCursor` (default 100, maximum 1,000 per page) |
 | GET | /api/conversations/:id | chat + messages |
+| GET | /api/privacy/customers/:conversationId/export | owner-only customer JSON export |
+| DELETE | /api/privacy/customers/:conversationId | owner-only customer deletion |
 | POST | /api/conversations/:id/read | mark a conversation read after opening it |
 | PATCH | /api/conversations/:id | `{ai_enabled, tag, assigned_to}` |
 | GET/POST | /api/conversations/:id/calls | call history + log a call attempt |

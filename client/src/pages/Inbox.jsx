@@ -88,7 +88,8 @@ export default function Inbox({ me, openId, setOpenId, say }) {
           }}
         />
       ) : <section className="ichat" />}
-      {conv && <LeadPanel conv={conv} fields={FIELDS} onClose={() => setLeadOpen(false)} say={say} />}
+      {conv && <LeadPanel conv={conv} fields={FIELDS} me={me} onClose={() => setLeadOpen(false)}
+        onDeleted={() => { setConv(null); setOpenId(null); setLeadOpen(false); loadList(); }} say={say} />}
     </div>
   );
 }
@@ -195,7 +196,7 @@ function Chat({ conv, typing, say, onBack, onLead, onToggleAi }) {
   );
 }
 
-function LeadPanel({ conv, fields: FIELDS, onClose, say }) {
+function LeadPanel({ conv, fields: FIELDS, me, onClose, onDeleted, say }) {
   const filled = FIELDS.filter(([k]) => conv.lead?.[k]).length;
   const asked = conv.messages?.filter(m => m.sender === 'ai').length || 0;
   const first = conv.messages?.[0];
@@ -208,6 +209,15 @@ function LeadPanel({ conv, fields: FIELDS, onClose, say }) {
           <div style={{ display: 'flex', gap: 6, marginTop: 6, flexWrap: 'wrap' }}><Tag tag={conv.tag} /><ChannelChip type={conv.channel} /></div></div>
         <CallButton conversationId={conv.id} phone={conv.phone} name={conv.name} say={say} />
       </div>
+
+      {me?.user?.role === 'owner' && api.mode === 'real' && <div className="privacy-actions">
+        <button className="btn sm" onClick={() => api.exportCustomer(conv.id).catch(e => say(e.message))}>Export customer data</button>
+        <button className="btn sm" onClick={async () => {
+          if (!window.confirm(`Delete ${conv.name}'s LeadSathi records across chats with the same phone number? This cannot be undone.`)) return;
+          try { await api.deleteCustomer(conv.id); say('Customer data deleted'); onDeleted(); }
+          catch (e) { say(e.message); }
+        }}>Delete customer data</button>
+      </div>}
 
       {conv.crmState?.stage && <div className="note"><b>CRM stage: {conv.crmState.stage.replaceAll('_',' ')}</b>{conv.crmState.assigned_to && <p>Assigned to: {conv.crmState.assigned_to}</p>}{['booked','lost','opted_out'].includes(conv.crmState.stage)&&<p>Automated replies are stopped. Reopen this lead in the CRM before resuming AI.</p>}</div>}
       {conv.alert && <div className="alert"><Icon name="alert" /><div><b>Owner alert</b>{conv.alert}</div></div>}

@@ -13,6 +13,7 @@ import {
 } from '../middleware/validator.js';
 
 const r = Router();
+r.use((_req,res,next) => { res.set('Cache-Control','private, no-store'); next(); });
 r.use((req, res, next) => ['/session', '/logout'].includes(req.path) ? next() : authLimiter(req, res, next));
 const hash = token => createHash('sha256').update(token).digest('hex');
 const production = process.env.NODE_ENV === 'production';
