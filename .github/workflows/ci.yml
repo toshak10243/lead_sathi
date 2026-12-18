@@ -54,4 +54,6 @@ jobs:
         run: |
           npm run db:backup --prefix server
           PGPASSWORD=leadsathi createdb -h localhost -U leadsathi leadsathi_restore
-          npm run db:restore-drill --prefix server -- "$(find server/backups -name '*.dump' -type f -print -quit)"
+          archive="$(find "$GITHUB_WORKSPACE/server/backups" -maxdepth 1 -name '*.dump' -type f -print -quit)"
+          test -n "$archive"
+          npm run db:restore-drill --prefix server -- "$archive"
