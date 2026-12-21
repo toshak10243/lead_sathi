@@ -1,13 +1,23 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { api } from '../api/index.js';
 import { leadFields } from '../lib/fields.js';
-import { Tag, ChannelChip, Icon, timeAgo } from '../components/ui.jsx';
+import { csvCell } from "../lib/csv.js";
+import { CHANNELS, Tag, ChannelChip, Icon, timeAgo } from '../components/ui.jsx';
 import ImportLeadsModal from '../components/ImportLeadsModal.jsx';
 import { CallButton } from '../components/CallControls.jsx';
 
 const IMPORT_FIELDS = [['looking_for', 'Looking for'], ['budget', 'Budget'], ['preferred_area', 'Preferred area']];
 
 export default function Leads({ me, go, say }) {
+  const [filters,setFilters]=useState({channel:'',since:'',until:'',sort:'priority'});
+  const [picked,pick]=useState([]);
+  const filter=key=>e=>{setFilters({...filters,[key]:e.target.value});resetPaging()};
+  const boundary=(value,next=false)=>{
+    if(!value)return '';
+    const d=new Date(value+'T00:00');
+    if(next)d.setDate(d.getDate()+1);
+    return d.toISOString();
+  };
   const [rows, setRows] = useState([]);
   const [f, setF] = useState('all');
   const [q, setQ] = useState('');
@@ -21,6 +31,7 @@ export default function Leads({ me, go, say }) {
   const [nextCursor, setNextCursor] = useState(null);
   const [total, setTotal] = useState(0);
   const [counts, setCounts] = useState({ all: 0, hot: 0, new: 0, warm: 0, cold: 0 });
+  const [failure,fail]=useState("");
   const [loading, setLoading] = useState(true);
   const [refreshVersion, setRefreshVersion] = useState(0);
   const [density, setDensity] = useState('compact');
@@ -32,16 +43,16 @@ export default function Leads({ me, go, say }) {
   useEffect(() => { const timer = setTimeout(() => setDebouncedQ(q), 250); return () => clearTimeout(timer); }, [q]);
   useEffect(() => {
     let active = true;
-    setLoading(true);
+    setLoading(true);fail("");pick([]);
     setRows([]);
-    api.leadPage({ tag: f, q: debouncedQ, limit: pageSize, cursor: cursors[page - 1] })
+    api.leadPage({ ...filters,since:boundary(filters.since),until:boundary(filters.until,true),tag: f, q: debouncedQ, limit: pageSize, cursor: cursors[page - 1] })
       .then(result => {
         if (!active) return;
         setRows(result.items); setTotal(result.total); setCounts(result.counts);
         setNextCursor(result.nextCursor); setLoading(false);
-      }).catch(error => { if (active) { say?.(error.message); setLoading(false); } });
+      }).catch(error => { if (active) { fail(error.message); setNextCursor(null);setLoading(false); } });
     return () => { active = false; };
-  }, [f, debouncedQ, pageSize, page, cursors, refreshVersion]);
+  }, [filters,f, debouncedQ, pageSize, page, cursors, refreshVersion]);
   useEffect(() => {
     if (api.mode !== 'real' || !['sales_executive','support'].includes(me?.user?.role)) return undefined;
     const timer = setInterval(refresh, 15000);
@@ -72,6 +83,13 @@ export default function Leads({ me, go, say }) {
   const fieldValue = (row, key) =>
     (key === 'config' || key === 'need' ? row.lead?.looking_for :
       key === 'location' || key === 'city' ? row.lead?.preferred_area : '') || row.lead?.[key];
+  const exportSelected=()=>{
+    const header=['name','phone','status','channel',...cols.map(([key])=>key),'notes'];
+    const records=rows.filter(r=>picked.includes(r.id)).map(r=>[r.name,r.phone,r.tag,r.channel,...cols.map(([key])=>r.lead[key]),r.lead.notes||r.summary]);
+    const url=URL.createObjectURL(new Blob(['\ufeff'+[header,...records].map(row=>row.map(csvCell).join(',')).join('\r\n')],{type:'text/csv'}));
+    Object.assign(document.createElement('a'),{href:url,download:'selected-leads.csv'}).click();
+    setTimeout(()=>URL.revokeObjectURL(url),1000);
+  };
   const pageRows = rows;
   const label = (k, l) => `${l}${counts[k] ? ' · ' + counts[k] : ''}`;
   const assign = async (row, assigned_to) => {
@@ -87,6 +105,14 @@ export default function Leads({ me, go, say }) {
 
   return (
     <div className={`page leads-page density-${density}`}>
+      <div className="pagehead"><h1>Leads</h1><div className="tools">
+        <input className="input" list="lead-sources" aria-label="Lead source" placeholder="All sources" value={filters.channel} onChange={filter('channel')}/>
+        <datalist id="lead-sources">{Object.keys(CHANNELS).map(k=><option key={k} value={k}/>)}</datalist>
+        <label>From <input className="input" type="date" value={filters.since} onChange={filter('since')}/></label>
+        <label>To <input className="input" type="date" value={filters.until} onChange={filter('until')}/></label>
+        <select className="select" aria-label="Sort leads" value={filters.sort} onChange={filter('sort')}>
+          <option value="priority">Priority</option><option value="recent">Recent activity</option><option value="oldest">Oldest activity</option></select>
+      </div></div>
       <div className="leads-toolbar">
         <div className="seg" role="group" aria-label="Filter">
           {[['all', 'All'], ['hot', 'Hot'], ['warm', 'Warm'], ['new', 'New'], ['cold', 'Junk']].map(([k, l]) =>
@@ -96,13 +122,13 @@ export default function Leads({ me, go, say }) {
           <input placeholder="Search name, number or details" maxLength={120} value={q} onChange={e => { setQ(e.target.value); resetPaging(); }} /></label>
         {canAssign && <div className="leads-actions">
           <button className="btn" onClick={() => setImportOpen(true)}><Icon name="upload" />Import CSV</button>
-          <button className="btn" onClick={() => api.exportCsv().catch(e => say?.(e.message))}><Icon name="download" />Export CSV</button>
+          <button className="btn" onClick={() => picked.length?exportSelected():api.exportCsv().catch(e => say?.(e.message))}><Icon name="download" />{picked.length?`Export selected (${picked.length})`:"Export CSV"}</button>
         </div>}
       </div>
 
       <div className="card tablewrap leads-table-wrap">
         <table className="leads-table">
-          <colgroup>
+          <colgroup>{canAssign&&<col style={{width:36}}/>}
             {visible('name') && <col className="leads-col-name" />}
             {visible('phone') && <col className="leads-col-phone" />}
             {visible('status') && <col className="leads-col-status" />}
@@ -122,11 +148,12 @@ export default function Leads({ me, go, say }) {
             {visible('summary') && <col className="leads-col-summary" />}
             {visible('last') && <col className="leads-col-last" />}
           </colgroup>
-          <thead><tr>{availableColumns.filter(([key]) => visible(key)).map(([key, label]) => <th key={key}>{label}</th>)}</tr></thead>
+          <thead><tr>{canAssign&&<th><input aria-label="Select page" type="checkbox" checked={!!rows.length&&picked.length===rows.length} onChange={e=>pick(e.target.checked?rows.map(r=>r.id):[])}/></th>}{availableColumns.filter(([key]) => visible(key)).map(([key, label]) => <th key={key}>{label}</th>)}</tr></thead>
           <tbody>
             {pageRows.map(r => (
               <tr key={r.id} onClick={() => go('inbox', r.id)}>
-                {visible('name') && <td><div className="who"><b title={r.name}>{r.name}</b><CallButton conversationId={r.id} phone={r.phone} name={r.name} say={say} compact /></div></td>}
+                {canAssign&&<td onClick={e=>e.stopPropagation()}><input type="checkbox" aria-label={'Select '+r.name} checked={picked.includes(r.id)} onChange={e=>pick(e.target.checked?[...picked,r.id]:picked.filter(id=>id!==r.id))}/></td>}
+                {visible('name') && <td><div className="who"><button className="sort" title={r.name} onClick={e=>{e.stopPropagation();go("inbox",r.id)}}>{r.name}</button><CallButton conversationId={r.id} phone={r.phone} name={r.name} say={say} compact /></div></td>}
                 {visible('phone') && <td className="mono" title={r.phone && r.phone !== '—' ? r.phone : ''}>{r.phone && r.phone !== '—' ? r.phone : <span className="muted">Not shared</span>}</td>}
                 {visible('status') && <td><Tag tag={r.tag} /></td>}
                 {visible('channel') && <td title={r.channel || 'Imported'}><ChannelChip type={r.channel} /></td>}
@@ -143,8 +170,8 @@ export default function Leads({ me, go, say }) {
                 {visible('last') && <td className="time">{timeAgo(r.lastAt)}</td>}
               </tr>
             ))}
-            {!loading && rows.length === 0 && <tr><td colSpan={availableColumns.filter(([key]) => visible(key)).length} className="muted" style={{ textAlign: 'center', padding: 28 }}>No leads match this filter</td></tr>}
-            {loading && <tr><td colSpan={availableColumns.filter(([key]) => visible(key)).length} className="muted" style={{ textAlign: 'center', padding: 28 }}>Loading leads…</td></tr>}
+            {!loading && rows.length === 0 && <tr><td colSpan={availableColumns.filter(([key]) => visible(key)).length+Number(canAssign)} className="muted" style={{ textAlign: 'center', padding: 28 }}>{failure?<span role="alert">{failure} <button className="btn sm" onClick={refresh}>Retry</button></span>:'No leads match this filter'}</td></tr>}
+            {loading && <tr><td colSpan={availableColumns.filter(([key]) => visible(key)).length+Number(canAssign)} className="muted" style={{ textAlign: 'center', padding: 28 }}>Loading leads…</td></tr>}
           </tbody>
         </table>
       </div>

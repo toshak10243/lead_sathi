@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { api } from '../api/index.js';
-import { Icon, timeAgo } from '../components/ui.jsx';
+import { Loading, Icon, timeAgo } from '../components/ui.jsx';
 import { CallButton } from '../components/CallControls.jsx';
 
 const STATUSES = [
@@ -71,7 +71,7 @@ export default function PositiveCustomers({ me, go, say }) {
   };
 
   return (
-    <div className="page positive-page">
+    <div className="page positive-page"><div className="pagehead"><h1>{me.business.settings?.positive_customers?.label||"Positive Customers"}</h1><span className="muted">{total} matching signals</span></div>
       <div className="positive-toolbar">
         <div className="positive-themes" role="tablist" aria-label="Intent themes">
           <button className="btn" aria-pressed={theme === 'all'} onClick={() => { setTheme('all'); resetPaging(); }}>All <span>{counts.all}</span></button>
@@ -97,7 +97,7 @@ export default function PositiveCustomers({ me, go, say }) {
       </div>
 
       {error && <div className="note error">{error}</div>}
-      {loading ? <div className="card positive-empty"><p className="muted">Loading positive customers…</p></div> :
+      {loading ? <div className="card positive-empty"><Loading/></div> :
         visible.length === 0 ? <div className="card positive-empty">
           <span className="positive-empty-icon"><Icon name="spark" /></span>
           <h2>No matching customers yet</h2>
@@ -125,6 +125,8 @@ export default function PositiveCustomers({ me, go, say }) {
                     <span className="muted" title={new Date(item.detected_at).toLocaleString()}>{timeAgo(item.detected_at)}</span>
                   </div>
                   <p className="positive-reason">{item.reason}</p>
+                  {item.summary&&<details><summary>AI summary</summary>{item.summary}</details>}
+                  <div className="muted">{item.last_message_at&&'Last contact · '+timeAgo(item.last_message_at)} {item.followup_due_at&&' · Follow-up '+new Date(item.followup_due_at).toLocaleString()}</div>
                   <blockquote className="positive-trigger">“{item.trigger_message}”</blockquote>
                   <div className="positive-controls">
                     <label className="positive-select">

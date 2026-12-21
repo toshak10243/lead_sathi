@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { api } from '../api/index.js';
-import { Icon, initials } from '../components/ui.jsx';
+import { confirmAction, Icon, initials } from '../components/ui.jsx';
 
 const ROLES = [
   ['manager', 'Manager'],
@@ -106,7 +106,7 @@ export default function Teams({ me, say, go }) {
 
   const changeStatus = async member => {
     const next = member.account_status === 'inactive' ? 'active' : 'inactive';
-    const ok = window.confirm(`${next === 'inactive' ? 'Deactivate' : 'Reactivate'} ${member.name}?`);
+    const ok = await confirmAction(`${next === 'inactive' ? 'Deactivate' : 'Reactivate'} ${member.name}?`, next === 'inactive' ? 'Deactivate' : 'Reactivate');
     if (!ok) return;
     try {
       if (next === 'inactive') await api.removeMember(member.id);
@@ -169,7 +169,7 @@ export default function Teams({ me, say, go }) {
   };
 
   return (
-    <div className="page teams-page">
+    <div className="page teams-page"><div className="pagehead"><h1>Teams</h1><span className="muted">{active.length} active · {members.length} member{members.length===1?"":"s"}</span></div>
       {error && <div className="note error" role="alert">{error}</div>}
 
       <div className="team-summary">
@@ -254,7 +254,7 @@ export default function Teams({ me, say, go }) {
       </section>
 
       <section className="card team-assignment">
-        <div><h2>Lead assignment</h2><p className="muted">Assign a lead from the Leads table or assign a Positive Customer from its intent card.</p></div>
+        <div><h2>Lead assignment</h2><p className="muted">Manage assignments in Leads or Positive Customers. New leads rotate across active sales executives when automatic assignment is enabled.</p></div>
         <div className="team-links"><button className="btn" onClick={() => go('leads')}>Open Leads</button><button className="btn" onClick={() => go('positive-customers')}>Positive Customers</button></div>
       </section>
 

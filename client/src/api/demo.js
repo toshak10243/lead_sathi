@@ -242,7 +242,7 @@ const find = id => convs.find(c => c.id === id);
 const summarize = c => {
   const last = c.messages.at(-1);
   const { messages, ...rest } = c;
-  return { ...clone(rest), assignedTo: c.assigned_to || null, assignedName: team.find(member => member.id === c.assigned_to)?.name || null, lastBody: last?.body, lastSender: last?.sender };
+  return { ...clone(rest), createdAt:messages[0]?.at, assignedTo: c.assigned_to || null, assignedName: team.find(member => member.id === c.assigned_to)?.name || null, lastBody: last?.body, lastSender: last?.sender };
 };
 
 export const demoApi = {
@@ -256,44 +256,38 @@ export const demoApi = {
     const aiMsgs = convs.reduce((n, c) => n + c.messages.filter(m => m.sender === 'ai').length, 0);
     return { business: clone(business), user: { name: 'Vikram Singh', email: 'owner@suryaurja.in', role: 'owner' }, usage: { conversations: 184, ai_messages: 612 + aiMsgs }, publicUrl: 'https://api.leadsathi.in' };
   },
-  async stats() {
-    await wait();
-    const days = [];
-    const base = [[9, 4, 3, 5, 2], [11, 6, 2, 4, 3], [8, 5, 4, 6, 2], [14, 7, 3, 5, 4], [12, 8, 5, 7, 3], [16, 9, 4, 8, 5], [0, 0, 0, 0, 0]];
-    for (let i = 6; i >= 0; i--) {
-      const d = new Date(now - i * 864e5);
-      const [whatsapp, instagram, messenger, leadform, website] = base[6 - i];
-      days.push({ day: d.toISOString().slice(0, 10), whatsapp, instagram, messenger, leadform, website });
-    }
-    const t = days.at(-1);
-    for (const c of convs) { if (Date.now() - new Date(c.messages[0].at) < 864e5) t[c.channel] = (t[c.channel] || 0) + 1; }
-    t.whatsapp += 6; t.instagram += 4; t.leadform += 3;
-    const today = ['whatsapp', 'instagram', 'messenger', 'leadform', 'website'].reduce((s, k) => s + (t[k] || 0), 0);
-    const hot = convs.filter(c => c.tag === 'hot').length + 4;
-    return {
-      today, hot, total: 184, aiHandledPct: Math.round((convs.filter(c => c.ai).length / convs.length) * 94),
-      avgReplySecs: 7, byDay: days,
-      funnel: { inquiries: 184, qualified: 97, hot: 38, visits: 14 },
-    };
+  async overview(start,end) {
+    return convs.flatMap(c=>{
+      const date=new Date(c.messages[0]?.at || c.lastAt);
+      const day=new Date(+date-date.getTimezoneOffset()*60000).toISOString().slice(0,10);
+      if(day<start || day>end) return [];
+      const times=c.messages.flatMap((m,i)=>{
+        if(m.sender!=='customer') return [];
+        const reply=c.messages.slice(i+1).find(r=>r.sender==='ai');
+        return reply ? [(Date.parse(reply.at)-Date.parse(m.at))/1000] : [];
+      });
+      return [{day,channel:c.channel,n:1,qualified:+['hot','warm'].includes(c.tag),hot:+(c.tag==='hot'),
+        handled:+c.messages.some(m=>m.sender==='ai'),seconds:times.reduce((a,b)=>a+b,0)/(times.length||1),timed:+!!times.length}];
+    });
   },
   async conversations(tag) {
     await wait(60);
     return convs.filter(c => !tag || tag === 'all' || c.tag === tag).sort((a, b) => new Date(b.lastAt) - new Date(a.lastAt)).map(summarize);
   },
-  async leadPage({ tag = 'all', q = '', limit = 25, cursor } = {}) {
+  async leadPage({ channel, since, until, sort='priority', tag = 'all', q = '', limit = 25, cursor } = {}) {
     await wait(60);
     const counts = { all: convs.length, hot: 0, new: 0, warm: 0, cold: 0 };
     for (const conv of convs) counts[conv.tag] = (counts[conv.tag] || 0) + 1;
     const term = q.trim().toLowerCase();
     const order = { hot: 0, new: 1, warm: 2, cold: 3 };
-    const filtered = convs.filter(conv => (tag === 'all' || conv.tag === tag) &&
+    const filtered = convs.filter(conv => (!channel||channel===conv.channel) && (!since||conv.messages[0]?.at>=since) && (!until||conv.messages[0]?.at<until) && (tag === 'all' || conv.tag === tag) &&
       (!term || `${conv.name} ${conv.phone} ${conv.summary} ${Object.values(conv.lead || {}).join(' ')}`.toLowerCase().includes(term)))
-      .sort((a, b) => order[a.tag] - order[b.tag] || new Date(b.lastAt) - new Date(a.lastAt) || b.id.localeCompare(a.id));
+      .sort((a, b) => (sort==='priority'?order[a.tag]-order[b.tag]:0) || (sort==='oldest'?-1:1)*(new Date(b.lastAt)-new Date(a.lastAt)) || b.id.localeCompare(a.id));
     const offset = Number(cursor || 0);
     return { items: filtered.slice(offset, offset + limit).map(summarize), total: filtered.length, counts,
       nextCursor: offset + limit < filtered.length ? String(offset + limit) : null };
   },
-  async conversation(id) { await wait(40); const c = find(id); c.unread = false; return clone(c); },
+  async conversation(id) { await wait(40); const c = find(id); c.unread = false; return {...clone(c), ...summarize(c)}; },
   async dueFollowups() { await wait(); return clone(convs.filter(c => c.followupDueAt && new Date(c.followupDueAt)<=new Date())
     .map(c => ({ id:c.id,name:c.name,phone:c.phone,channel_type:c.channel,tag:c.tag,
       followup_due_at:c.followupDueAt,followup_note:c.followupNote || '',owner_name:team.find(u => u.id===c.assigned_to)?.name || 'Owner' }))); },

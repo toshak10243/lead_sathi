@@ -1,20 +1,26 @@
 import React, { useEffect, useState } from 'react';
 import CrmConnector from '../components/CrmConnector.jsx';
 import { api } from '../api/index.js';
-import { Icon, Switch } from '../components/ui.jsx';
+import { Icon, Switch, setTheme } from '../components/ui.jsx';
 import { withDefaults } from '../lib/settings.js';
 import { fieldsFor } from '../lib/fields.js';
 
 const TABS = [
   ['business', 'Business', 'home'], ['ai', 'AI agent', 'spark'], ['hours', 'Working hours', 'clock'], ['followups', 'Follow-ups', 'refresh'],
   ['alerts', 'Alerts', 'bell'], ['positive-customers', 'Positive Customers', 'spark'], ['teams', 'Teams', 'users'],
-  ['privacy', 'Privacy', 'shield'],
+  ['appearance','Appearance','sun'], ['privacy', 'Privacy', 'shield'],
   ['integrations', 'Integrations', 'link'], ['plan', 'Plan & usage', 'card'],
 ];
 const DAYS = [['mon', 'Mon'], ['tue', 'Tue'], ['wed', 'Wed'], ['thu', 'Thu'], ['fri', 'Fri'], ['sat', 'Sat'], ['sun', 'Sun']];
 const INDUSTRIES = ['solar', 'real estate', 'clinic', 'coaching', 'interior design', 'other'];
 
 export default function Settings({ me, setMe, say }) {
+  const [appearance,setAppearance]=useState(document.documentElement.dataset.theme);
+  useEffect(()=>{
+    const sync=()=>setAppearance(document.documentElement.dataset.theme);
+    window.addEventListener('themechange',sync);
+    return ()=>window.removeEventListener('themechange',sync);
+  },[]);
   const [tab, setTab] = useState('business');
   const [biz, setBiz] = useState(null);
   const [saved, setSaved] = useState('');
@@ -45,7 +51,7 @@ export default function Settings({ me, setMe, say }) {
     } catch (e) { say(e.message); }
     setBusy(false);
   };
-  const savable = !['plan','integrations'].includes(tab);
+  const savable = !['plan','integrations','appearance'].includes(tab);
 
   return (
     <div className="page settings">
@@ -54,6 +60,10 @@ export default function Settings({ me, setMe, say }) {
       </nav>
 
       <div className="setbody">
+        <h1>Settings</h1>
+        {tab==='appearance'&&<Panel title="Appearance" desc="Saved in this browser.">
+          <Row label="Theme"><select aria-label="Theme" className="select" value={appearance} onChange={e=>setTheme(e.target.value)}>
+            <option value="dark">Dark</option><option value="light">Light</option></select></Row></Panel>}
         {tab === 'business' && <Panel title="Business" desc="Shown to customers and used in AI replies.">
           <div className="kgrid">
             <Text id="s-name" label="Business name" value={biz.name} onChange={v => setB('name', v)} />

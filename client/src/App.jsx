@@ -1,6 +1,6 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import { api } from './api/index.js';
-import { Icon, Logo, initials, timeAgo } from './components/ui.jsx';
+import { Icon, Logo, Loading, Modal, Search, Empty, setTheme, initials, timeAgo } from './components/ui.jsx';
 import Home from './pages/Home.jsx';
 import Inbox from './pages/Inbox.jsx';
 import PositiveCustomers from './pages/PositiveCustomers.jsx';
@@ -12,9 +12,9 @@ import Teams from './pages/Teams.jsx';
 import Login from './pages/Login.jsx';
 
 const NAV = [
-  { id: 'home', label: 'Home', icon: 'home', title: 'Today' },
+  { id: 'home', label: 'Home', icon: 'home', title: 'Overview' },
   { id: 'inbox', label: 'Inbox', icon: 'inbox', title: 'Inbox', sub: 'Every chat from every channel, in one place' },
-  { id: 'positive-customers', label: 'Positive Customers', icon: 'spark', title: 'Positive Customers', sub: 'Customer intent signals detected from conversations' },
+  { id: 'positive-customers', label: 'Positive Customers', icon: 'heart', title: 'Positive Customers', sub: 'Customer intent signals detected from conversations' },
   { id: 'leads', label: 'Leads', icon: 'users', title: 'Leads' },
   { id: 'channels', label: 'Channels', icon: 'plug', title: 'Channels', sub: 'WhatsApp, Instagram, Facebook, Lead forms, Website' },
   { id: 'knowledge', label: 'AI Knowledge', icon: 'brain', title: 'AI Knowledge', sub: 'The AI answers only from this' },
@@ -45,14 +45,14 @@ export default function App() {
   const [me, setMe] = useState(null);
   const [openConv, setOpenConv] = useState(null);
   const [notifs, setNotifs] = useState([]);
-  const [bell, setBell] = useState(false);
   const [toast, setToast] = useState('');
   const [aiStatus, setAiStatus] = useState(api.aiStatus?.() || 'live');
   const [unread, setUnread] = useState(0);
   const [positiveCount, setPositiveCount] = useState(0);
 
+  const [chatRequest,requestChat]=useState(0);
   const go = useCallback((id, convId) => {
-    if (convId) setOpenConv(convId);
+    if (convId) { setOpenConv(convId); requestChat(n=>n+1); }
     setRoute(id);
     try { history.replaceState(null, '', '#' + id); } catch { /* sandboxed */ }
   }, []);
@@ -73,8 +73,8 @@ export default function App() {
   useEffect(() => {
     if (!authed || inviteToken) return;
     api.me().then(setMe).catch(e => say(e.message));
-    api.notifications().then(setNotifs);
-    const refreshUnread = () => api.conversations('all').then(cs => setUnread(cs.filter(c => c.unread).length));
+    api.notifications().then(setNotifs).catch(e=>say(e.message));
+    const refreshUnread = () => api.conversations('all').then(cs => setUnread(cs.filter(c => c.unread).length)).catch(e=>say(e.message));
     const refreshPositiveCount = () => api.positiveCustomerCount().then(result => setPositiveCount(result.count)).catch(e => say(e.message));
     refreshUnread();
     refreshPositiveCount();
@@ -120,53 +120,15 @@ export default function App() {
     setAuthed(true);
     history.replaceState(null, '', '#home');
   }} />;
-  if (checkingSession) return <div className="login"><p className="muted">Checking your session…</p></div>;
+  if (checkingSession) return <div className="login"><Loading label="Checking your session…"/></div>;
   if (!authed) return <Login initialNotice={loginNotice} onDone={() => { setLoginNotice(''); setAuthed(true); }} />;
-  if (!me) return <div className="login"><p className="muted">Loading your workspace…</p></div>;
-  const unreadNotifs = notifs.filter(n => !n.read).length;
-  const toggleTheme = () => {
-    const root = document.documentElement;
-    const dark = root.dataset.theme ? root.dataset.theme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
-    root.dataset.theme = dark ? 'light' : 'dark';
-  };
-
+  if (!me) return <div className="login">{toast ? <Empty retry={()=>location.reload()}>{toast}</Empty> : <Loading label="Loading your workspace…"/>}</div>;
   return (
-    <div className="shell">
-      <nav className="rail" aria-label="Main">
-        <div className="brand"><Logo /><div><b>LeadSathi</b><small>by DigiInk</small></div></div>
-        {visibleNav.map(n => (
-          <button key={n.id} className="navbtn" aria-current={selectedRoute === n.id ? 'page' : undefined} onClick={() => go(n.id)}>
-            <Icon name={n.icon} /><span>{n.id === 'positive-customers' ? me?.business?.settings?.positive_customers?.label || n.label : n.label}</span>
-            {n.id === 'inbox' && unread > 0 && <span className="count">{unread}</span>}
-            {n.id === 'positive-customers' && positiveCount > 0 && <span className="count">{positiveCount}</span>}
-          </button>
-        ))}
-        <div className="railfoot">
-          {!restricted && <div className="agentcard">
-            <b><span className={'pulse' + (aiStatus === 'offline' ? ' off' : '')} />{api.mode === 'demo' ? 'Demo agent' : !me?.ai?.configured ? 'AI needs setup' : aiStatus === 'offline' ? 'AI needs attention' : 'AI configured'}</b>
-            {api.mode === 'demo' ? 'Sample conversations' : aiStatus === 'offline' ? 'Check alerts and take over paused chats' : 'Check connections and owner alerts'}
-          </div>}
-          {me && <div className="bizchip"><div className="av">{initials(me.business.name)}</div><div><b>{me.business.name}</b><span>{me.business.city} · {me.business.plan}</span></div></div>}
-        </div>
-      </nav>
-
-      <main className="work">
-        <header className="topbar">
-          <div><h1>{selectedRoute === 'positive-customers' ? me?.business?.settings?.positive_customers?.label || nav.title : nav.title}</h1>{nav.sub && <div className="sub">{nav.sub}</div>}</div>
-          <div className="spacer" />
-          {api.mode === 'demo' && <span className="demobadge">DEMO · sample data</span>}
-          <button className="iconbtn" onClick={toggleTheme} aria-label="Switch theme"><Icon name="moon" /></button>
-          {!restricted && <div style={{ position: 'relative' }}>
-            <button className="iconbtn" aria-label="Alerts" onClick={() => { setBell(b => !b); if (!bell) api.readNotifications().then(() => setNotifs(x => x.map(n => ({ ...n, read: true })))); }}>
-              <Icon name="bell" />{unreadNotifs > 0 && <span className="dot" />}
-            </button>
-            {bell && <Bell notifs={notifs} onPick={n => { setBell(false); if (n.conversation_id) go('inbox', n.conversation_id); }} />}
-          </div>}
-          {api.mode === 'real' && <button className="iconbtn" aria-label="Logout" onClick={async () => { try { await api.logout(); setMe(null); setAuthed(false); } catch { say('Could not log out. Try again.'); } }}><Icon name="logout" /></button>}
-        </header>
-        <div className="content">
-          {selectedRoute === 'home' && <Home me={me} go={go} />}
-          {selectedRoute === 'inbox' && <Inbox me={me} openId={openConv} setOpenId={setOpenConv} say={say} />}
+    <Workspace {...{me,go,visibleNav,selectedRoute,nav,aiStatus,unread,positiveCount,restricted,notifs,setNotifs,say}}
+      logout={async()=>{try{await api.logout();setMe(null);setNotifs([]);setOpenConv(null);setAuthed(false)}catch{say('Could not log out. Try again.')}}}>
+        <div className="content" key={selectedRoute}>
+          {selectedRoute === 'home' && <Home me={me} go={go} say={say} />}
+          {selectedRoute === 'inbox' && <Inbox key={chatRequest} me={me} openId={openConv} setOpenId={setOpenConv} say={say} />}
           {selectedRoute === 'positive-customers' && <PositiveCustomers me={me} go={go} say={say} />}
           {selectedRoute === 'leads' && <Leads me={me} go={go} say={say} />}
           {selectedRoute === 'channels' && <Channels me={me} say={say} go={go} />}
@@ -174,17 +136,16 @@ export default function App() {
           {selectedRoute === 'teams' && <Teams me={me} say={say} go={go} />}
           {selectedRoute === 'settings' && <Settings me={me} setMe={setMe} say={say} />}
         </div>
-      </main>
+
       {toast && <div className="toast" role="status">{toast}</div>}
-    </div>
+    </Workspace>
   );
 }
 
 function Bell({ notifs, onPick }) {
   const icon = { hot_lead: 'spark', owner_needed: 'alert', new_lead: 'megaphone' };
   return (
-    <div className="card" style={{ position: 'absolute', right: 0, top: 46, width: 'min(360px, calc(100vw - 32px))', zIndex: 30, maxHeight: 420, overflow: 'auto', boxShadow: 'var(--shadow-lg)' }}>
-      <div className="card-h"><h3>Owner alerts</h3></div>
+    <div>
       <div style={{ padding: '8px 0' }}>
         {notifs.length === 0 && <p className="muted" style={{ padding: '8px 18px' }}>No alerts yet</p>}
         {notifs.slice(0, 12).map(n => (
@@ -197,4 +158,83 @@ function Bell({ notifs, onPick }) {
       </div>
     </div>
   );
+}
+
+function Workspace({me,go,visibleNav,selectedRoute,nav,aiStatus,unread,positiveCount,restricted,notifs,setNotifs,say,logout,children}) {
+  const [compact,collapse]=useState(false);
+  const [popup,open]=useState('');
+  const [dark,setDark]=useState(document.documentElement.dataset.theme==='dark');
+  const close=()=>open('');
+  const navigate=(route,id)=>{close();go(route,id)};
+  const label=n=>n.id==='positive-customers' ? me.business.settings?.positive_customers?.label || n.label : n.label;
+  const status=api.mode==='demo'?'Demo agent':!me.ai?.configured?'AI needs setup':aiStatus==='offline'?'AI needs attention':'AI configured';
+  useEffect(()=>{
+    const key=e=>{
+      if (e.key==='/' && !e.ctrlKey && !e.metaKey && !e.target.closest?.('input,textarea,select,[contenteditable]') && !document.querySelector('dialog:modal')) {
+        e.preventDefault();open('Search leads');
+      }
+    };
+    const sync=()=>setDark(document.documentElement.dataset.theme==='dark');
+    window.addEventListener('keydown',key);
+    window.addEventListener('themechange',sync);
+    return ()=>{window.removeEventListener('keydown',key);window.removeEventListener('themechange',sync)};
+  },[]);
+  const sidebar=<nav className="rail" aria-label="Main">
+    <button className="brand" title={compact?'Expand navigation':'Collapse navigation'} onClick={()=>popup?close():collapse(!compact)}>
+      <Logo/><div><b>LeadSathi</b><small>By DigiInk</small></div>
+    </button>
+    {['Workspace','Manage'].map((group,i)=>{
+      const items=visibleNav.filter(n=>Number(NAV.indexOf(n)>=4)===i);
+      return items.length>0 && <section key={group}><h2>{group}</h2>{items.map(n=>{
+        const count=n.id==='inbox'?unread:n.id==='positive-customers'?positiveCount:0;
+        return <button key={n.id} className="navbtn" title={label(n)} aria-label={label(n)} aria-current={selectedRoute===n.id?'page':undefined} onClick={()=>navigate(n.id)}>
+          <Icon name={n.icon}/><span>{label(n)}</span>{count>0 && <span className="count">{count}</span>}
+        </button>
+      })}</section>
+    })}
+    <div className="railfoot">
+      {!restricted && <div className="agentcard" title={status}><b><i className={'pulse'+(status.includes('needs')?' off':'')}/><span>{status}</span></b></div>}
+      <div className="bizchip" title={me.business.name}><div className="av">{initials(me.business.name)}</div>
+        <div><b>{me.business.name}</b><span>{[me.business.city,me.business.plan].filter(Boolean).join(' · ')}</span></div></div>
+    </div>
+  </nav>;
+  return <div className={'shell'+(compact?' compact':'')}>
+    {sidebar}
+    <main className="work">
+      <header className="topbar">
+        <button className="iconbtn mobile-menu" aria-label="Open navigation" onClick={()=>open('Navigation')}><Icon name="menu"/></button>
+        <div className="crumb"><span>{NAV.indexOf(nav)<4?'Workspace':'Manage'}　/　</span><strong>{nav.id==='positive-customers'?label(nav):nav.title}</strong></div>
+        <button className="find-lead" aria-label="Search leads" onClick={()=>open('Search leads')}><Icon name="search"/><span>Search</span><kbd>/</kbd></button>
+        <button className="iconbtn" aria-label="Switch theme" onClick={()=>setTheme(dark?'light':'dark')}><Icon name={dark?'sun':'moon'}/></button>
+        {!restricted && <button className="iconbtn" aria-label="Alerts" onClick={()=>{
+          open('Owner alerts');api.readNotifications().then(()=>setNotifs(ns=>ns.map(n=>({...n,read:true})))).catch(e=>say(e.message))
+        }}><Icon name="bell"/>{notifs.some(n=>!n.read)&&<i className="dot"/>}</button>}
+        {api.mode==='real' && <button className="iconbtn signout" aria-label="Logout" onClick={logout}><Icon name="logout"/></button>}
+        <button className="av" aria-label="Account" onClick={()=>open('Account')}>{initials(me.user.name||me.user.email)}</button>
+      </header>
+      {children}
+    </main>
+    {popup && <Modal title={popup} onClose={close}>
+      {popup==='Navigation' && sidebar}
+      {popup==='Search leads' && <LeadSearch go={navigate}/>}
+      {popup==='Owner alerts' && <Bell notifs={notifs} onPick={n=>n.conversation_id?navigate('inbox',n.conversation_id):close()}/>}
+      {popup==='Account' && <><strong>{me.user.name}</strong><p>{me.user.email} · {me.user.role.replaceAll('_',' ')}</p>
+        {me.user.role==='owner'&&<button className="btn" onClick={()=>navigate('settings')}>Settings</button>}
+        {api.mode==='real'&&<button className="btn" onClick={logout}>Log out</button>}</>}
+    </Modal>}
+  </div>
+}
+
+function LeadSearch({go}) {
+  const [q,set]=useState('');
+  const [result,show]=useState(null);
+  useEffect(()=>{
+    let live=true;
+    show(null);
+    const timer=setTimeout(()=>api.leadPage({q,limit:10}).then(r=>live&&show(r)).catch(e=>live&&show({error:e.message})),200);
+    return ()=>{live=false;clearTimeout(timer)};
+  },[q]);
+  return <><Search value={q} onChange={set} placeholder="Search name, number or details"/>
+    {!result?<Loading/>:result.items?.length?result.items.map(c=><button className="hotrow" key={c.id} onClick={()=>go('inbox',c.id)}>
+      <span className="av">{initials(c.name)}</span><b>{c.name}</b><span>{c.phone}</span></button>):<Empty>{result.error||'No matching leads'}</Empty>}</>
 }

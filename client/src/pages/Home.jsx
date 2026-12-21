@@ -1,82 +1,60 @@
-import React, { useEffect, useState } from 'react';
-import { api } from '../api/index.js';
-import { Icon, Avatar, Tag, CHANNELS, timeAgo } from '../components/ui.jsx';
+import React,{useState,useEffect} from 'react';
+import {api} from '../api/index.js';
+import {Icon,Avatar,Tag,CHANNELS,timeAgo,Search,Loading,Empty} from '../components/ui.jsx';
 
-const CH_ORDER = ['whatsapp', 'instagram', 'messenger', 'leadform', 'website'];
-const dayLabel = d => new Date(d).toLocaleDateString('en-IN', { weekday: 'short' });
-const greet = () => { const h = new Date().getHours(); return h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening'; };
+function day(offset){
+  const d=new Date();
+  d.setDate(d.getDate()+offset);
+  return new Date(+d-d.getTimezoneOffset()*60000).toISOString().slice(0,10);
+}
+const label=iso=>new Date(iso+'T12:00').toLocaleDateString('en-GB',{day:'numeric',month:'short'});
+const source=k=>CHANNELS[k]?.label||k;
+const colors=['orange','teal','purple','coral','green'].map(k=>'var(--chart-'+k+')');
 
-export default function Home({ me, go }) {
-  const [s, setS] = useState(null);
-  const [hot, setHot] = useState([]);
-  const [due, setDue] = useState([]);
-  const [report, setReport] = useState({ days:90, rows:[] });
-  const [reportDays, setReportDays] = useState(90);
-  const load = () => { api.stats().then(setS); api.conversations('hot').then(setHot);
-    api.dueFollowups().then(setDue); api.conversionReport(reportDays).then(setReport); };
-  useEffect(() => { load(); const off=api.on('conversation',load); const timer=setInterval(load,60000);
-    return () => { off(); clearInterval(timer); }; }, [reportDays]);
-
-  if (!s) return <div className="page"><p className="muted">Loading…</p></div>;
-  const totals = s.byDay.map(d => CH_ORDER.reduce((a, k) => a + (d[k] || 0), 0));
-  const first = (me?.business?.owner_name || 'Owner').split(' ')[0];
-
-  return (
-    <div className="page">
-      <section className="hello">
-        <Rays />
-        <div className="eyebrow">{new Date().toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long' })}</div>
-        <h2>{greet()}, {first}. You received <em>{s.today} inquiries</em> today</h2>
-        <p>{s.hot} hot leads are waiting for your call. Average AI reply time is {s.avgReplySecs ?? '—'} seconds.</p>
-        <div className="row">
-          <button className="btn sun" onClick={() => go('inbox')}><Icon name="inbox" />Open Inbox</button>
-          {api.mode === 'demo' && <button className="btn" onClick={async () => { const id = await api.newAdLead(); go('inbox', id); }}><Icon name="megaphone" />Simulate a new ad lead</button>}
-        </div>
-      </section>
-
-      {api.mode === 'real' && me?.setup && <section className="card">
-        <div className="card-h"><h3>Business setup</h3><span className="muted">{Object.values(me.setup).filter(Boolean).length} of 4 ready</span></div>
-        <div className="card-b row">{[['knowledge','Add business knowledge','knowledge'],['ai','Configure AI provider','settings'],['channel','Connect a customer channel','channels'],['crm','Save CRM webhook','settings']].map(([key,label,page]) =>
-          <button key={key} className="btn" onClick={() => go(page)}>{me.setup[key] ? '? ' : '? '}{label}</button>)}</div>
-        <p className="muted" style={{padding:'0 18px 16px'}}>Configured does not mean tested. Verify a real inquiry and check CRM delivery history before going live.</p>
-      </section>}
-      <section className="kpis">
-        <Kpi label="Inquiries today" value={s.today} spark={totals}  />
-        <Kpi label="Hot leads" value={s.hot} spark={[3, 4, 3, 6, 5, 7, s.hot]} color="var(--hot)" />
-        <Kpi label="Handled by AI" value={s.aiHandledPct + '%'} spark={[88, 90, 86, 92, 91, 93, s.aiHandledPct]} />
-        <Kpi label="Avg. reply time" value={(s.avgReplySecs ?? '—') + ' sec'} spark={[12, 9, 10, 8, 7, 8, s.avgReplySecs || 7]} delta="40× faster than the team" />
-      </section>
-
-      <section className="grid2">
-        <div className="card chart">
-          <div className="card-h"><h3>Inquiries, last 7 days</h3><span className="muted">by channel</span></div>
-          <div className="card-b">
-            <StackedBars data={s.byDay} />
-            <div className="legend">{CH_ORDER.map(k => <span key={k} className="chip"><i style={{ background: CHANNELS[k].color }} />{CHANNELS[k].label}</span>)}</div>
-          </div>
-        </div>
-        <div className="card">
-          <div className="card-h"><h3>From ad to deal</h3><span className="muted">all time</span></div>
-          <div className="card-b funnel">
-            {[['Inquiries', s.funnel.inquiries], ['Qualified (hot + warm)', s.funnel.qualified], ['Hot leads', s.funnel.hot], ['Visit requests', s.funnel.visits]].map(([l, v]) => (
-              <div className="fstep" key={l}><span>{l}</span><b className="num">{v}</b><div className="fbar"><i style={{ width: `${Math.max(4, (v / s.funnel.inquiries) * 100)}%` }} /></div></div>
-            ))}
-          </div>
-        </div>
-      </section>
-
-      <section className="card">
-        <div className="card-h"><h3>Overdue follow-ups</h3><span className="muted">{due.length} waiting</span></div>
-        <div className="hotlist" style={{ marginTop: 10 }}>
-          {!due.length && <p className="muted" style={{ padding:'0 18px 16px' }}>No overdue follow-ups.</p>}
-          {due.slice(0,10).map(item => <button className="hotrow" key={item.id} onClick={() => go('inbox',item.id)}>
-            <Avatar name={item.name || item.phone || 'Customer'} channel={item.channel_type} />
-            <div style={{minWidth:0}}><b>{item.name || item.phone || 'Customer'}</b><div className="s">{item.followup_note || `Owner: ${item.owner_name}`}</div></div>
-            <span className="time">Due {new Date(item.followup_due_at).toLocaleString('en-IN',{dateStyle:'short',timeStyle:'short'})}</span>
-          </button>)}
-        </div>
-      </section>
-
+export default function Home({me,go,say}){
+  const [range,choose]=useState('7'),[from,startAt]=useState(day(-6)),[to,endAt]=useState(day(0));
+  const [reportDays,setReportDays]=useState(90);
+  const [data,set]=useState(null),[error,fail]=useState(''),[revision,reload]=useState(0);
+  const start=range==='custom'?from:day(range==='yesterday'?-1:1-Number(range));
+  const end=range==='custom'?to:day(range==='yesterday'?-1:0);
+  useEffect(()=>{
+    let live=true,seq=0;
+    const load=async()=>{
+      const id=++seq;
+      try{
+        if(!start||!end||end<start||Date.parse(end)-Date.parse(start)>365*864e5) throw Error('Choose a range of 1 to 366 days.');
+        const [rows,hot,due,report,stats]=await Promise.all([
+          api.overview(start,end),api.conversations('hot'),api.dueFollowups(),api.conversionReport(reportDays),api.stats?.()
+        ]);
+        if(live&&id===seq){set({rows,hot,due,report,stats,start,end});fail('')}
+      }catch(e){if(live&&id===seq)fail(e.message)}
+    };
+    fail('');load();
+    const off=api.on('conversation',load),timer=setInterval(load,60000);
+    return ()=>{live=false;off();clearInterval(timer)};
+  },[range,start,end,reportDays,revision]);
+  const {report,stats}=data||{};
+  return <div className="page overview">
+    <div className="pagehead">
+      <div><h1>Overview</h1><p>{me.business.name} · {api.mode==='demo'?'Demo':me.business.plan} workspace</p></div>
+      <div className="tools">
+        <label className="period"><Icon name="calendar"/><select aria-label="Inquiry period" value={range} onChange={e=>{set(null);choose(e.target.value)}}>
+          <option value="1">Today</option><option value="yesterday">Yesterday</option>
+          {[7,14,30].map(n=><option key={n} value={n}>Last {n} days</option>)}<option value="custom">Custom range</option>
+        </select></label>
+        {range==='custom'&&<><input className="input" type="date" aria-label="From" value={from} onChange={e=>{set(null);startAt(e.target.value)}}/>
+          <input className="input" type="date" aria-label="To" value={to} onChange={e=>{set(null);endAt(e.target.value)}}/></>}
+        {api.mode==='demo'?<button className="btn sun" onClick={async()=>go('inbox',await api.newAdLead())}>Simulate a new ad lead</button>:
+          <button className="btn sun" title="Export all leads" onClick={()=>api.exportCsv().catch(e=>say(e.message))}><Icon name="download"/>Export CSV</button>}
+      </div>
+    </div>
+    {error?<Empty retry={()=>reload(x=>x+1)}>{error}</Empty>:!data?<Loading label="Loading overview…"/>:<>
+      <Analytics rows={data.rows} start={data.start} end={data.end}/>
+      <Queue {...data} go={go}/>
+      {me.setup&&<Setup owner={me.user?.role==='owner'} setup={me.setup} go={go}/>}
+      {stats&&<details className="card fold"><summary>Sales funnel · All time</summary><div className="tools">
+        {Object.entries(stats.funnel).map(([key,n])=><span key={key}>{key==='visits'?'Visit requests':key} <b>{n}</b></span>)}
+      </div></details>}
       <section className="card">
         <div className="card-h"><h3>Conversions by channel and campaign</h3>
           <label className="muted">Period <select className="select" value={reportDays} onChange={e => setReportDays(Number(e.target.value))}>
@@ -89,75 +67,133 @@ export default function Home({ me, go }) {
             <td>{row.inquiries ? Math.round(100*row.converted/row.inquiries) : 0}%</td></tr>)}
           {!report.rows.length && <tr><td colSpan={5} className="muted">No inquiries in this period.</td></tr>}</tbody></table></div>
       </section>
+    </>}
+  </div>
+}
 
-      <section className="card">
-        <div className="card-h"><h3>Call these now</h3><span className="muted">marked hot by the AI</span></div>
-        <div className="hotlist" style={{ marginTop: 10 }}>
-          {hot.length === 0 && <p className="muted" style={{ padding: '0 18px 16px' }}>No hot leads right now.</p>}
-          {hot.map(c => (
-            <button key={c.id} className="hotrow" onClick={() => go('inbox', c.id)}>
-              <Avatar name={c.name} channel={c.channel} />
-              <div style={{ minWidth: 0 }}><b>{c.name} <span className="phone">{c.phone}</span></b><div className="s">{c.summary}</div></div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}><Tag tag={c.tag} /><span className="time">{timeAgo(c.lastAt)}</span></div>
-            </button>
-          ))}
-        </div>
+function Analytics({rows,start,end}){
+  const days=new Map(),sources=new Map();
+  for(let t=Date.parse(start);t<=Date.parse(end);t+=864e5){
+    const date=new Date(t).toISOString().slice(0,10);
+    days.set(date,{date,n:0,qualified:0});
+  }
+  for(const r of rows){
+    const d=days.get(r.day);
+    d.n+=r.n;d.qualified+=r.qualified;
+    sources.set(r.channel,(sources.get(r.channel)||0)+r.n);
+  }
+  const sum=k=>rows.reduce((v,r)=>v+r[k],0);
+  const total=sum('n'),timed=sum('timed');
+  const metrics=[
+    ['inbox','Total inquiries',total,sum('qualified')+' qualified'],
+    ['fire','Hot leads',sum('hot'),'Marked hot'],
+    ['bot','Handled by AI',total?Math.round(sum('handled')*100/total)+'%':'—',sum('handled')+' inquiries'],
+    ['clock','Avg. reply time',timed?Math.round(sum('seconds')/timed)+' sec':'—',timed?'Across '+timed+' inquiries':'No timed replies']
+  ];
+  const entries=[...sources].sort((a,b)=>b[1]-a[1]);
+  let angle=0;
+  const stops=entries.map(([,n],i)=>{
+    const at=angle;
+    angle+=n*360/total;
+    return colors[i%5]+' '+at+'deg '+angle+'deg';
+  });
+  return <>
+    <section className="card metrics">{metrics.map(([icon,name,value,desc])=><div key={name}>
+      <span><Icon name={icon}/>{name}</span><strong>{value}</strong><small>{desc}</small>
+    </div>)}</section>
+    <div className="analytics">
+      <section className="card plot"><div className="tools"><h3>Inquiry activity</h3><span className="key">Inquiries</span><span className="key qualified">Qualified</span></div>
+        {total?<Activity days={[...days.values()]}/>:<Empty>No inquiries in this period</Empty>}
+      </section>
+      <section className="card plot"><h3>Lead sources</h3>
+        {total?<div className="sources"><div className="donut" style={{background:'conic-gradient('+stops.join(',')+')'}}><div><strong>{total}</strong>Inquiries</div></div>
+          <div className="source-list">{entries.map(([name,n],i)=><div key={name} title={name+' · '+n}>
+            <i style={{background:colors[i%5]}}/><span>{source(name)}</span><b>{Math.round(n*100/total)}%</b></div>)}</div>
+        </div>:<Empty>No sources in this period</Empty>}
       </section>
     </div>
-  );
+  </>
 }
 
-function Kpi({ label, value, spark, color = 'var(--sun)', delta }) {
-  const max = Math.max(...spark, 1), min = Math.min(...spark);
-  const pts = spark.map((v, i) => [(i / (spark.length - 1)) * 100, 30 - ((v - min) / (max - min || 1)) * 26]);
-  const d = pts.map((p, i) => (i ? 'L' : 'M') + p[0].toFixed(1) + ' ' + p[1].toFixed(1)).join(' ');
-  const last = pts.at(-1);
-  return (
-    <div className="card kpi">
-      <span className="eyebrow">{label}</span>
-      <b className="num">{value}</b>
-      {delta && <span className="delta">{delta}</span>}
-      <svg className="spark" viewBox="0 0 100 34" preserveAspectRatio="none" aria-hidden="true">
-        <path d={d + ' L100 34 L0 34 Z'} fill={color} opacity=".1" />
-        <path d={d} fill="none" stroke={color} strokeWidth="2" vectorEffect="non-scaling-stroke" />
-        <circle cx={last[0]} cy={last[1]} r="2.6" fill={color} vectorEffect="non-scaling-stroke" />
-      </svg>
+function Activity({days}){
+  const [active,hover]=useState(null);
+  const step=Math.max(1,Math.ceil(Math.max(...days.map(d=>d.n))/4));
+  const chart=React.useRef(null);
+  const [small,resize]=useState(false);
+  useEffect(()=>{
+    const observer=new ResizeObserver(([entry])=>resize(entry.contentRect.width<435));
+    observer.observe(chart.current);
+    return ()=>observer.disconnect();
+  },[]);
+  const span=small?268:520;
+  const x=i=>32+(days.length===1?span/2:i*span/(days.length-1));
+  const y=v=>154-v*35/step;
+  const desc=d=>label(d.date)+' · '+d.n+' inquiries · '+d.qualified+' qualified';
+  return <svg className="activity" ref={chart} viewBox={`0 0 ${span+60} 186`} onMouseLeave={()=>hover(null)} aria-label="Daily inquiries and qualified leads">
+    <defs><linearGradient id="area" x2="0" y2="1"><stop stopColor="var(--chart-orange)" stopOpacity=".17"/><stop offset="1" stopColor="var(--chart-orange)" stopOpacity="0"/></linearGradient></defs>
+    {[0,1,2,3,4].map(i=><g key={i}><text x="25" y={y(i*step)+4} textAnchor="end">{step*i}</text><path d={'M32 '+y(step*i)+'h'+span} stroke="var(--line-2)" strokeDasharray="4 4"/></g>)}
+    {['n','qualified'].map((key,k)=>{
+      const points=days.map((d,i)=>x(i)+','+y(d[key])).join(' ');
+      return <g key={key} fill={colors[k]}>
+        {!k&&days.length>1&&<polygon fill="url(#area)" points={'32,154 '+points+' '+(span+32)+',154'}/>}
+        <polyline points={points} fill="none" stroke={colors[k]} strokeWidth="2.3"/>
+        {days.map((d,i)=><circle key={i} cx={x(i)} cy={y(d[key])} r={days.length>31?1:3.5} stroke="var(--panel)"/>)}
+      </g>
+    })}
+    {days.map((d,i)=>{
+      const width=span/Math.max(days.length-1,1);
+      return <g key={i}>
+        {i%Math.ceil(days.length/(small?4:7))===0&&<text x={x(i)} y="180" textAnchor="middle">{label(d.date)}</text>}
+        <rect x={Math.max(0,x(i)-width/2)} width={Math.min(span+60,x(i)+width/2)-Math.max(0,x(i)-width/2)} height="160" fill="transparent" tabIndex="0" aria-label={desc(d)}
+          onFocus={()=>hover(i)} onBlur={()=>hover(null)} onPointerEnter={()=>hover(i)}/>
+      </g>
+    })}
+    {days[active]&&<g pointerEvents="none" transform={'translate('+Math.min(span-220,Math.max(0,x(active)-120))+' 24)'}>
+      <rect width="278" height="32" rx="6" fill="var(--surface-elevated)" stroke="var(--border-hover)"/>
+      <text x="12" y="21" style={{fill:'var(--ink)'}}>{desc(days[active])}</text>
+    </g>}
+  </svg>
+}
+
+function Queue({hot,due,go}){
+  const [query,search]=useState(''),[filter,select]=useState('all'),[sort,order]=useState(''),[page,setPage]=useState(0);
+  const all=new Map(due.map(d=>[d.id,{id:d.id,name:d.name||d.phone||'Customer',channel:d.channel_type,
+    tag:d.tag,phone:d.phone,due:d.followup_due_at,summary:d.followup_note||d.summary,lastAt:d.last_message_at}]));
+  for(const c of hot)if(!all.has(c.id))all.set(c.id,c);
+  const items=[...all.values()].filter(c=>(filter==='all'||(filter==='due'?c.due:c.tag==='hot'))&&
+    [c.name,c.phone,c.summary,c.channel].join(' ').toLowerCase().includes(query.toLowerCase()));
+  if(sort)items.sort((a,b)=>String(a[sort]||'').localeCompare(String(b[sort]||'')));
+  const last=Math.max(0,Math.ceil(items.length/6)-1),p=Math.min(page,last);
+  return <section className="card queue">
+    <div className="tools"><h3>Follow-up queue <span>{items.length}</span></h3>
+      <Search value={query} onChange={v=>{search(v);setPage(0)}} placeholder="Search queue"/>
+      <select className="select" aria-label="Queue filter" value={filter} onChange={e=>{select(e.target.value);setPage(0)}}>
+        <option value="all">All leads</option><option value="hot">Hot leads</option><option value="due">Overdue</option>
+      </select><button className="link-btn" onClick={()=>go('inbox')}>Open inbox</button>
     </div>
-  );
-}
-
-function StackedBars({ data }) {
-  const W = 560, H = 220, padL = 34, padB = 26, padT = 14;
-  const totals = data.map(d => CH_ORDER.reduce((a, k) => a + (d[k] || 0), 0));
-  const max = Math.max(10, Math.ceil(Math.max(...totals) / 10) * 10);
-  const bw = (W - padL) / data.length;
-  const y = v => padT + (H - padT - padB) * (1 - v / max);
-  const ticks = [0, max / 2, max];
-  return (
-    <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Inquiries per day by channel">
-      {ticks.map(t => <g key={t}><line x1={padL} x2={W} y1={y(t)} y2={y(t)} stroke="var(--line)" /><text x={padL - 6} y={y(t) + 4} textAnchor="end">{t}</text></g>)}
-      {data.map((d, i) => {
-        let acc = 0; const x = padL + i * bw + bw * 0.22, w = bw * 0.56;
-        return (
-          <g key={d.day}>
-            {CH_ORDER.map(k => {
-              const v = d[k] || 0; if (!v) return null;
-              const top = y(acc + v), h = y(acc) - top; acc += v;
-              return <rect key={k} x={x} y={top} width={w} height={Math.max(0, h - 1.5)} rx="3" fill={CHANNELS[k].color}><title>{`${CHANNELS[k].label}: ${v}`}</title></rect>;
-            })}
-            <text x={x + w / 2} y={H - 8} textAnchor="middle">{i === data.length - 1 ? 'Today' : dayLabel(d.day)}</text>
-            <text x={x + w / 2} y={y(totals[i]) - 5} textAnchor="middle" style={{ fill: 'var(--ink-2)' }}>{totals[i]}</text>
-          </g>
-        );
+    {!items.length?<Empty>No hot leads or overdue follow-ups match this view.</Empty>:<div className="tablewrap"><table><thead><tr>
+      {[['Lead','name'],['Source','channel'],['Interest'],['Status','tag'],['Last contact','lastAt'],['Action']].map(([title,key])=><th key={title}>
+        {key?<button className="sort" onClick={()=>{order(sort===key?'':key);setPage(0)}}>{title}{sort===key?' ↑':''}</button>:title}</th>)}
+    </tr></thead><tbody>
+      {items.slice(p*6,p*6+6).map(c=>{
+        const interest=c.lead?.looking_for||c.lead?.need||c.summary||'—';
+        return <tr key={c.id} onClick={()=>go('inbox',c.id)}>
+          <td><div className="who"><Avatar name={c.name}/>{c.name}</div></td><td>{source(c.channel)}</td>
+          <td title={interest}>{interest}</td><td>{c.due?<span className="tag due" title={new Date(c.due).toLocaleString()}>Overdue</span>:<Tag tag={c.tag}/>}</td>
+          <td>{c.lastAt?timeAgo(c.lastAt):'—'}</td><td><button className="link-btn" aria-label={'Review '+c.name}>Review</button></td>
+        </tr>
       })}
-    </svg>
-  );
+    </tbody></table></div>}
+    {last>0&&<div className="tools"><button className="btn sm" disabled={!p} onClick={()=>setPage(p-1)}>Previous</button>
+      {p+1} / {last+1}<button className="btn sm" disabled={p===last} onClick={()=>setPage(p+1)}>Next</button></div>}
+  </section>
 }
 
-function Rays() {
-  return (
-    <svg className="rays" viewBox="0 0 100 100" aria-hidden="true">
-      {Array.from({ length: 18 }, (_, i) => <line key={i} x1="50" y1="50" x2={50 + 50 * Math.cos((i / 18) * 2 * Math.PI)} y2={50 + 50 * Math.sin((i / 18) * 2 * Math.PI)} stroke="#FFB020" strokeWidth=".6" />)}
-    </svg>
-  );
+function Setup({owner,setup,go}){
+  const steps=[['knowledge','Business knowledge','knowledge'],['ai','AI provider','settings'],['channel','Customer channel','channels'],['crm','CRM webhook','settings']];
+  const pct=steps.filter(([key])=>setup[key]).length*25;
+  return <details className="card fold"><summary>Business setup · {pct}% <progress max="100" value={pct}/></summary>
+    <div className="tools">{steps.map(([key,name,route])=><button className="btn" key={key} disabled={!owner && route==="settings"} onClick={()=>go(route)}>
+      <Icon name={setup[key]?'checkCircle':'clock'}/>{name} · {setup[key]?'Ready':'Pending'}</button>)}</div>
+  </details>
 }

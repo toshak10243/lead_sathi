@@ -5,3 +5,4 @@ dist-demo/
 *.log
 .deploy/
 backups/
+/ui-previews/

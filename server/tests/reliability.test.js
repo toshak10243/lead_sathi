@@ -734,6 +734,18 @@ test('sales pilot reliability',async t => {
       SELECT $1,id,'imported','new','2026-01-01T00:00:00Z',
         CASE WHEN name='Needle at tail' THEN '{"budget":"Special amount"}'::jsonb ELSE '{}'::jsonb END
       FROM contacts WHERE business_id=$1 AND external_id LIKE 'scale-%'`,[businessId]);
+    const today=new Date().toISOString().slice(0,10);
+    const overview=await request(`/api/overview?start=${today}&end=${today}&zone=UTC`);
+    assert.equal(overview.status,200);
+    assert.ok(overview.data.some(row=>row.channel==='imported'&&row.n>=1105));
+    assert.equal((await request('/api/overview?start=2026-02-30&end=2026-03-01')).status,400);
+    const filtered='/api/conversations?channel=imported&sort=recent&limit=2&since=2000-01-01T00:00:00.000Z';
+    const first=await request(filtered);
+    assert.equal(first.status,200);
+    assert.ok(first.data.nextCursor);
+    const second=await request(filtered+'&cursor='+encodeURIComponent(first.data.nextCursor));
+    assert.equal(second.status,200);
+    assert.equal(new Set([...first.data.items,...second.data.items].map(item=>item.id)).size,4);
     const found=await request('/api/conversations?tag=new&q=Needle&limit=25');
     assert.equal(found.status,200);
     assert.equal(found.data.total,1);

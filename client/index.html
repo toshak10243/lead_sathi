@@ -1,8 +1,14 @@
 <!doctype html>
-<html lang="hi">
+<html lang="en">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <script>
+      let theme = 'dark';
+      try { if (localStorage.getItem('theme') === 'light') theme = 'light'; } catch {}
+      document.documentElement.dataset.theme = theme;
+      document.documentElement.style.background = theme === 'dark' ? '#090C16' : '#F5F6FA';
+    </script>
     <title>LeadSathi</title>
     <meta name="theme-color" content="#13152E" />
     <meta name="application-name" content="LeadSathi" />
@@ -20,7 +26,7 @@
     <link rel="manifest" href="/site.webmanifest?v=2" />
     <meta name="claude:viewport-fit-sides" content="cover">
     <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,650;12..96,800&family=Hind:wght@400;500;600&family=JetBrains+Mono:wght@500&display=swap" />
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" />
   </head>
   <body>
     <div id="root"></div>

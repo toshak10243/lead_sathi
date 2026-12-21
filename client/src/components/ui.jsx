@@ -1,7 +1,13 @@
+import { createRoot } from 'react-dom/client';
 import React, { useEffect } from 'react';
 
-const P = { fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round', viewBox: '0 0 24 24' };
+const P = { fill: 'none', stroke: 'currentColor', strokeWidth: 1.7, strokeLinecap: 'round', strokeLinejoin: 'round', viewBox: '0 0 24 24' };
 const paths = {
+  menu:<path d="M3 5h18M3 12h18M3 19h18"/>,
+  heart:<path d="M12 21 3 12C-2 5 7 0 12 7c5-7 14-2 9 5Z"/>,
+  calendar:<path d="M3 5h18v16H3zM7 3v4m10-4v4M3 10h18"/>,
+  fire:<path d="M12 22C2 22 3 12 7 9c0 4 3 4 3 4 4-4 2-10 1-11 12 6 13 20 1 20Z"/>,
+  bot:<path d="M4 8h16v12H4zM12 8V3m-2 0h4M9 13v2m6-2v2M2 13h2m16 0h2"/>,
   home: <><path d="M4 11l8-7 8 7v9H4z" /><path d="M10 20v-6h4v6" /></>,
   inbox: <><path d="M4 13l2.5-8h11L20 13v6H4z" /><path d="M4 13h5l1 2h4l1-2h5" /></>,
   users: <><circle cx="9" cy="8" r="3.5" /><path d="M3 20c.6-3.4 3-5 6-5s5.4 1.6 6 5" /><path d="M16 4.5a3.5 3.5 0 010 7M18 15c1.8.6 2.8 2.2 3 5" /></>,
@@ -92,24 +98,48 @@ export function ScoreRing({ value }) {
 }
 
 export function Modal({ title, onClose, children, footer, steps, step }) {
+  const ref = React.useRef(null);
   useEffect(() => {
-    const k = e => e.key === 'Escape' && onClose();
-    window.addEventListener('keydown', k); return () => window.removeEventListener('keydown', k);
-  }, [onClose]);
+    const el = ref.current;
+    el.showModal();
+    el.querySelector('input[type="search"]')?.focus();
+    return () => el.close();
+  }, []);
   return (
-    <div className="scrim" onMouseDown={e => e.target === e.currentTarget && onClose()}>
-      <div className="modal" role="dialog" aria-modal="true" aria-label={title}>
+    <dialog ref={ref} aria-label={title} onCancel={e=>{e.preventDefault();onClose()}} className="scrim" onMouseDown={e => e.target === e.currentTarget && onClose()}>
+      <div className="modal" >
         <div className="modal-h"><h3>{title}</h3><button className="iconbtn" onClick={onClose} aria-label="Close"><Icon name="x" /></button></div>
         {steps ? <div className="steps">{Array.from({ length: steps }, (_, i) => <i key={i} className={i <= step ? 'done' : ''} />)}</div> : null}
         <div className="modal-b">{children}</div>
         {footer && <div className="modal-f">{footer}</div>}
       </div>
-    </div>
+    </dialog>
   );
 }
 
+export function confirmAction(message, action='Delete') {
+  return new Promise(resolve => {
+    const host = document.createElement('div');
+    document.body.append(host);
+    const root = createRoot(host);
+    const finish = result => {
+      root.unmount();
+      host.remove();
+      resolve(result);
+    };
+    root.render(<Modal title={action + ' confirmation'} onClose={() => finish(false)}
+      footer={<>
+        <button className="btn" onClick={() => finish(false)}>Cancel</button>
+        <button className={'btn ' + (action === 'Reactivate' ? 'sun' : 'danger')} onClick={() => finish(true)}>{action}</button>
+      </>}>{message}</Modal>);
+  });
+}
+
 export function Logo({ size = 34 }) {
-  return <img src="/brand/leadsathi-mark.svg?v=2" width={size} height={size} alt="" aria-hidden="true" />;
+  return <svg width={size} height={size} viewBox="0 0 32 32" aria-hidden="true">
+    <rect width="32" height="32" rx="8" fill="var(--primary-light)"/>
+    <path d="M7 10h5l4 5M7 16h6m-6 6h5L24 9m-6 0h6v6" fill="none" stroke="var(--sun-ink)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
+  </svg>;
 }
 
 export const timeAgo = t => {
@@ -117,3 +147,19 @@ export const timeAgo = t => {
   if (d < 1) return 'now'; if (d < 60) return d + 'm'; if (d < 1440) return Math.round(d / 60) + 'h'; return Math.round(d / 1440) + 'd';
 };
 export const clock = t => new Date(t).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' });
+
+export function Loading({label='Loading…'}) {
+  return <div className="loading-block" role="status"><span>{label}</span><i/><i/><i/></div>;
+}
+export function Search({value,onChange,placeholder='Search'}) {
+  return <label className="search"><Icon name="search"/><input type="search" aria-label={placeholder} placeholder={placeholder} value={value} maxLength={120} onChange={e=>onChange(e.target.value)}/></label>;
+}
+export function Empty({children,retry}) {
+  return <div className="empty-state" role="status"><Icon name={retry?'alert':'inbox'}/>{children}{retry && <button className="btn sm" onClick={retry}>Try again</button>}</div>;
+}
+export function setTheme(theme) {
+  document.documentElement.dataset.theme=theme;
+  document.documentElement.style.background='';
+  try { localStorage.setItem('theme',theme); } catch {}
+  window.dispatchEvent(new Event('themechange'));
+}

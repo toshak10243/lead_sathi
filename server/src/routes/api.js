@@ -424,6 +424,40 @@ r.post('/leads/import', requireOwnerOrManager, async (req, res) => {
   res.json(summary);
 });
 
+// Daily cohorts use the browser's time zone. A reply is measured from each
+// incoming message to the next successful AI message on that conversation.
+r.get('/overview', async (req,res)=>{
+  const {start,end,zone='UTC'}=req.query;
+  const validDate=value=>typeof value==='string' && /^20\d\d-\d\d-\d\d$/.test(value)
+    && Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0,10)===value;
+  if (!validDate(start)||!validDate(end)||start>end||Date.parse(end)-Date.parse(start)>365*86400000||
+      typeof zone!=='string'||zone.length>80||!await one('SELECT 1 FROM pg_timezone_names WHERE name=$1',[zone])) {
+    return res.status(400).json({error:'Choose a valid time zone and a range of up to 366 days.'});
+  }
+  const rows=await many(`WITH cohort AS (
+    SELECT c.id,c.channel_type,c.tag,to_char(c.created_at AT TIME ZONE $4,'YYYY-MM-DD') AS day
+    FROM conversations c WHERE c.business_id=$1 AND ($5::uuid IS NULL OR c.assigned_to=$5)
+      AND c.created_at >= ($2::date::timestamp AT TIME ZONE $4)
+      AND c.created_at < (($3::date+1)::timestamp AT TIME ZONE $4)
+  ), history AS (
+    SELECT m.conversation_id,m.sender,m.created_at,
+      min(m.created_at) FILTER (WHERE m.sender='ai' AND m.status IN ('sent','delivered','read','available'))
+      OVER (PARTITION BY m.conversation_id ORDER BY m.created_at DESC) AS reply
+    FROM messages m JOIN cohort c ON c.id=m.conversation_id
+  ), metrics AS (
+    SELECT conversation_id,bool_or(reply IS NOT NULL) AS handled,
+      avg(extract(epoch FROM reply-created_at)) FILTER (WHERE sender='customer') AS seconds
+    FROM history GROUP BY conversation_id
+  )
+  SELECT day,channel_type AS channel,count(*)::int AS n,
+    count(*) FILTER(WHERE tag IN ('hot','warm'))::int AS qualified,
+    count(*) FILTER(WHERE tag='hot')::int AS hot,count(*) FILTER(WHERE handled)::int AS handled,
+    coalesce(sum(seconds),0)::float AS seconds,count(seconds)::int AS timed
+  FROM cohort LEFT JOIN metrics ON conversation_id=id GROUP BY day,channel_type`,
+  [req.businessId,start,end,zone,assignedOnly(req)?req.user.uid:null]);
+  res.json(rows);
+});
+
 // ---------- Dashboard numbers ----------
 r.get('/stats', async (req, res) => {
   const b = req.businessId;
@@ -455,7 +489,7 @@ r.get('/stats', async (req, res) => {
 // A due item belongs to the assigned teammate; unassigned items remain with the owner.
 r.get('/follow-ups/due', async (req,res) => {
   const memberId=assignedOnly(req) ? req.user.uid : null;
-  const rows=await many(`SELECT c.id,c.followup_due_at,c.followup_note,c.assigned_to,
+  const rows=await many(`SELECT c.id,c.followup_due_at,c.followup_note,c.assigned_to,c.last_message_at,c.lead_fields,c.summary,
       COALESCE(u.name,'Owner') AS owner_name,ct.name,ct.phone,c.channel_type,c.tag
     FROM conversations c JOIN contacts ct ON ct.id=c.contact_id
     LEFT JOIN users u ON u.id=c.assigned_to AND u.business_id=c.business_id
@@ -491,23 +525,30 @@ r.get('/conversations', async (req, res) => {
   const qText = searchText(req.query.q);
   const limit = pageSize(req.query.limit, 100);
   const memberId = assignedOnly(req) ? req.user.uid : null;
-  const key = filterKey(['leads',tag,qText,memberId]);
+  const channel=searchText(req.query.channel);
+  const {since,until,sort='priority'}=req.query;
+  if (![since,until].every(v=>!v||(typeof v==='string'&&Number.isFinite(Date.parse(v))&&new Date(v).toISOString()===v)) ||
+      !['priority','recent','oldest'].includes(sort)) return res.status(400).json({error:'Invalid lead filters.'});
+  const key = filterKey(['leads',tag,qText,memberId,channel,since,until,sort]);
   const cursor = decodeCursor(req.query.cursor, key, true);
-  const values = [req.businessId,memberId,tag === 'all' ? null : tag,qText ? likePattern(qText) : null];
+  const values = [req.businessId,memberId,tag === 'all' ? null : tag,qText ? likePattern(qText) : null,channel||null,since||null,until||null];
   const where = `c.business_id=$1 AND ($2::uuid IS NULL OR c.assigned_to=$2)
-    AND ($3::text IS NULL OR c.tag=$3)
+    AND ($3::text IS NULL OR c.tag=$3) AND ($5::text IS NULL OR c.channel_type=$5)
+    AND ($6::timestamptz IS NULL OR c.created_at >= $6) AND ($7::timestamptz IS NULL OR c.created_at < $7)
     AND ($4::text IS NULL OR ct.name ILIKE $4 ESCAPE E'\\\\' OR ct.phone ILIKE $4 ESCAPE E'\\\\'
       OR c.summary ILIKE $4 ESCAPE E'\\\\' OR c.lead_fields::text ILIKE $4 ESCAPE E'\\\\')`;
   const pageValues = [...values];
   let pageWhere = where;
+  const rank=sort==='priority'?LEAD_RANK:'(0::int)';
+  const direction=sort==='oldest'?'ASC':'DESC';
   if (cursor) {
     pageValues.push(cursor.rank,cursor.at,cursor.id);
-    pageWhere += ` AND (${LEAD_RANK}>$5 OR (${LEAD_RANK}=$5 AND
-      (c.last_message_at,c.id)<($6::timestamptz,$7::uuid)))`;
+    pageWhere += ` AND (${rank}>$8 OR (${rank}=$8 AND
+      (c.last_message_at,c.id)${sort==='oldest'?'>':'<'}($9::timestamptz,$10::uuid)))`;
   }
   pageValues.push(limit+1);
   const [rows, totalRow, grouped] = await Promise.all([
-    many(`${CONV_SELECT} WHERE ${pageWhere} ORDER BY sort_rank ASC,c.last_message_at DESC,c.id DESC
+    many(`${CONV_SELECT} WHERE ${pageWhere} ORDER BY ${rank},c.last_message_at ${direction},c.id ${direction}
       LIMIT $${pageValues.length}`, pageValues),
     one(`SELECT count(*)::int AS n FROM conversations c JOIN contacts ct ON ct.id=c.contact_id
       WHERE ${where}`, values),
@@ -519,7 +560,7 @@ r.get('/conversations', async (req, res) => {
   const counts = { all:0,hot:0,new:0,warm:0,cold:0 };
   for (const row of grouped) { counts[row.tag]=row.n; counts.all+=row.n; }
   res.json({ items, total:totalRow.n, counts, nextCursor:rows.length>limit
-    ? encodeCursor({ at:last.cursor_at,id:last.id,rank:last.sort_rank,filter:key }) : null });
+    ? encodeCursor({ at:last.cursor_at,id:last.id,rank:sort==='priority'?last.sort_rank:0,filter:key }) : null });
 });
 
 r.get('/conversations/:id', async (req, res) => {
@@ -758,7 +799,7 @@ r.get('/positive-customers', async (req, res) => {
     many(`${cte} SELECT s.id,s.conversation_id,s.theme_id,s.theme_name,s.reason,s.confidence,
       s.trigger_message,s.score,sc.total_score,s.status,s.assigned_to,u.name AS assigned_name,
       s.detected_at,to_char(s.detected_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_at,
-      c.channel_type AS channel,ct.name,ct.phone ${from}
+      c.channel_type AS channel,c.summary,c.last_message_at,c.followup_due_at,ct.name,ct.phone ${from}
       LEFT JOIN users u ON u.id=s.assigned_to AND u.business_id=s.business_id
       WHERE ${pageWhere} ORDER BY s.detected_at DESC,s.id DESC LIMIT $${pageValues.length}`,pageValues),
     one(`${cte} SELECT count(*)::int AS n ${from} WHERE ${where}`,values),

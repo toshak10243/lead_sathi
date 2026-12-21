@@ -9,13 +9,16 @@ const TRY = ['5kW ka kitna?', 'Battery backup milega?', 'Sikar me service hai?',
 const SUGGESTED_Q = ['Is there a government subsidy?', 'Is EMI available?', 'What is the warranty?', 'How long does installation take?', 'Do you serve my city?', 'Which brand of panels?', 'Is maintenance included?', 'What documents are needed?'];
 
 export default function Knowledge({ say, me }) {
+  const [failure,fail]=useState('');
   const [kb, setKb] = useState(null);
   const [savedText, setSavedText] = useState('');
   const [busy, setBusy] = useState(false);
   const [preview, setPreview] = useState(false);
   const [activeTab, setActiveTab] = useState('knowledge');
-  useEffect(() => { api.knowledge().then(r => { const k = normalizeKb(r.structured, r.content); setKb(k); setSavedText(JSON.stringify(k)); }); }, []);
+  const load=()=>api.knowledge().then(r => { const k = normalizeKb(r.structured, r.content); setKb(k); setSavedText(JSON.stringify(k));fail(""); }).catch(e=>fail(e.message));
+  useEffect(()=>{load()},[]);
   const compiled = useMemo(() => (kb ? compileKb(kb) : ''), [kb]);
+  if (failure) return <div className="page" role="alert">{failure}<button className="btn" onClick={load}>Retry</button></div>;
   if (!kb) return <div className="page"><p className="muted">Loading…</p></div>;
 
   const dirty = JSON.stringify(kb) !== savedText;
@@ -36,7 +39,7 @@ export default function Knowledge({ say, me }) {
     <div className="page">
       <div className="pagehead">
         <div style={{ flex: 1 }}>
-          <h2>{activeTab === 'knowledge' ? 'Teach the AI your business' : 'Media & Catalog'}</h2>
+          <h2>{activeTab === 'knowledge' ? 'AI Knowledge' : 'Media & Catalog'}</h2>
           <p>{activeTab === 'knowledge'
             ? 'Fill in what customers usually ask about. The AI answers only from this, and alerts you when a question isn’t covered.'
             : 'Manage products, prices, stock, photos, videos, and catalogs the AI can share.'}</p>

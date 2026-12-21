@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { api } from '../api/index.js';
-import { Icon, CHANNELS } from '../components/ui.jsx';
+import { confirmAction, Icon, CHANNELS } from '../components/ui.jsx';
 import { WhatsAppWizard, PagesWizard, WebsiteModal } from './channel-wizards.jsx';
 
 const INFO = {
@@ -12,13 +12,14 @@ const INFO = {
 };
 
 export default function Channels({ me, say, go }) {
+  const [failure,setFailure]=useState('');
   const [list, setList] = useState([]);
   const [open, setOpen] = useState(null);
   const [checking, setChecking] = useState('');
   const [replaying, setReplaying] = useState('');
   const [operations, setOperations] = useState({ jobs:[],messages:[] });
   const canOperate = me?.user?.role === 'owner' && api.mode === 'real';
-  const load = () => api.channels().then(setList);
+  const load = () => api.channels().then(data=>{setList(data);setFailure('')}).catch(e=>setFailure(e.message));
   useEffect(() => { load(); }, []);
   useEffect(() => {
     if (!canOperate) return undefined;
@@ -45,16 +46,17 @@ export default function Channels({ me, say, go }) {
     <div className="page">
       <div className="pagehead">
         <div style={{ flex: 1 }}>
-          <h2>Connect your channels</h2>
-          <p>Wherever customers message you from, connect it here. Each channel takes 2–3 minutes.</p>
+          <h2>Channels</h2>
+          <p>Manage connected accounts, permissions and message delivery.</p>
         </div>
       </div>
 
-      <div className="trust">
+      {failure&&<div role="alert">{failure} <button className="btn" onClick={load}>Retry</button></div>}
+      <details className="channel-help"><summary>How connections work</summary><div className="trust">
         <Icon name="shield" />
         <div><b>We never ask for your password.</b>
           <span>Connect opens Meta’s own official window. You log in there and grant permission. We only receive a secure token, which you can remove any time from here or from your Facebook settings.</span></div>
-      </div>
+      </div></details>
 
       <section className="chgrid">
         {['whatsapp', 'instagram', 'messenger', 'leadform', 'website'].map(t => {
@@ -73,6 +75,7 @@ export default function Channels({ me, say, go }) {
                 <span>{health.reason}</span>
                 {on.token_expires_at && <span>Token expires {new Date(on.token_expires_at).toLocaleDateString('en-IN')}</span>}
                 {on.data_access_expires_at && <span>Data access expires {new Date(on.data_access_expires_at).toLocaleDateString('en-IN')}</span>}
+                {on.last_success_at && <span>Last successful send {new Date(on.last_success_at).toLocaleString()}</span>}
                 {on.health_checked_at && <span>Checked {new Date(on.health_checked_at).toLocaleString('en-IN')}</span>}
                 {on.failed_messages > 0 && <span>{on.failed_messages} failed message{on.failed_messages === 1 ? '' : 's'} in 30 days</span>}
               </div>}
@@ -82,7 +85,11 @@ export default function Channels({ me, say, go }) {
                   <>
                     {t === 'website' && <button className="btn sm" onClick={() => setOpen('website')}>View code</button>}
                     {canOperate && t !== 'website' && <button className="btn sm" disabled={!!checking} onClick={() => check(t)}>{checking === t ? 'Checking…' : 'Check health'}</button>}
-                    <button className="btn sm ghost" onClick={async () => { await api.disconnect(t); load(); say(ch.label + ' disconnected'); }}>Disconnect</button>
+                    <button className="btn sm danger" onClick={async () => {
+                      if (!await confirmAction('Disconnect ' + ch.label + ' from this workspace?', 'Disconnect')) return;
+                      try { await api.disconnect(t); load(); say(ch.label + ' disconnected'); }
+                      catch (error) { say(error.message); }
+                    }}>Disconnect</button>
                   </>
                 ) : (
                   <button className={'btn sm ' + (t === 'whatsapp' ? 'sun' : '')} onClick={async () => { try { if (t === 'website' && api.mode === 'real') { await api.reconnectWebsite(); await load(); } setOpen(t); } catch(e) { say(e.message); } }}><Icon name="plus" />{INFO[t].btn}</button>

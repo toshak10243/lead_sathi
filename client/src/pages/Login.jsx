@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { api } from '../api/index.js';
 
+import {Logo,setTheme} from '../components/ui.jsx';
+
 function Glyph({ name }) {
   const props = { width: 15, height: 15, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.7, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true };
   if (name === 'mail') return <svg {...props}><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m4 7 8 6 8-6"/></svg>;
@@ -13,11 +15,7 @@ function Glyph({ name }) {
 }
 
 function LoginBrand() {
-  return <div className="login-brand"><svg viewBox="0 0 32 32" aria-hidden="true">
-    <defs><linearGradient id="login-mark" x1="0" y1="0" x2="32" y2="32"><stop stopColor="#FFC074"/><stop offset="1" stopColor="#FF873F"/></linearGradient></defs>
-    <rect width="32" height="32" rx="8" fill="url(#login-mark)"/>
-    <path d="M8 10h4l4 5M8 16h6m-6 6h4l4-5m1-1 7-7m-5 0h5v5" fill="none" stroke="#10131D" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
-  </svg><span>LeadSathi</span></div>;
+  return <div className="login-brand"><Logo size={30}/><span>LeadSathi</span></div>;
 }
 
 export default function Login({ onDone, onResetDone, inviteToken, verifyToken, resetToken, initialNotice = '' }) {
@@ -30,7 +28,7 @@ export default function Login({ onDone, onResetDone, inviteToken, verifyToken, r
   const [showPassword, setShowPassword] = useState(false);
   const [light, setLight] = useState(() => document.documentElement.dataset.theme === 'light');
   const set = key => e => setF(current => ({ ...current, [key]: e.target.value }));
-  const changeMode = next => { setErr(''); setNotice(''); setMode(next); };
+  const changeMode = next => { setErr(''); setNotice(''); setShowPassword(false); setMode(next); };
   const inviteMode = !!inviteToken, resetMode = !!resetToken, verifyMode = !!verifyToken;
 
   useEffect(() => {
@@ -73,7 +71,7 @@ export default function Login({ onDone, onResetDone, inviteToken, verifyToken, r
     <header className="login-header">
       <LoginBrand />
       <button className="login-theme" type="button" onClick={() => {
-        const next = !light; setLight(next); document.documentElement.dataset.theme = next ? 'light' : 'dark';
+        const next = !light; setLight(next); setTheme(next?'light':'dark');
       }} aria-label={light ? 'Switch to dark theme' : 'Switch to light theme'} title={light ? 'Dark theme' : 'Light theme'}>
         <Glyph name={light ? 'moon' : 'sun'} />
       </button>
@@ -89,7 +87,7 @@ export default function Login({ onDone, onResetDone, inviteToken, verifyToken, r
           <div className="login-card-heading"><h2 id="login-title">{title}</h2><p>{subtitle}</p></div>
           {inviteMode && invite && <div className="login-message">Welcome, <b>{invite.name}</b>. Your login is {invite.email} ({invite.role.replaceAll('_', ' ')}).</div>}
           {inviteMode && !invite && !err && <p className="login-message">Checking invitation…</p>}
-          {verifyMode && !err && <p className="login-message">Verifying your email…</p>}
+          {verifyMode && busy && <p className="login-message">Verifying your email…</p>}
           {!inviteMode && !resetMode && !verifyMode && mode === 'signup' && <>
             <label className="login-field" htmlFor="l-biz"><span>Business name</span><span className="login-input"><input id="l-biz" required autoComplete="organization" value={f.businessName} onChange={set('businessName')} placeholder="Your business name" /></span></label>
             <label className="login-field" htmlFor="l-name"><span>Your name</span><span className="login-input"><input id="l-name" autoComplete="name" value={f.name} onChange={set('name')} placeholder="Your full name" /></span></label>
@@ -97,7 +95,7 @@ export default function Login({ onDone, onResetDone, inviteToken, verifyToken, r
           </>}
           {!inviteMode && !resetMode && <label className="login-field" htmlFor="l-email"><span>Email address</span><span className="login-input"><Glyph name="mail" /><input id="l-email" type="email" required autoComplete="email" value={f.email} onChange={set('email')} placeholder="you@company.com" /></span></label>}
           {showPasswordField && <div className="login-field"><div className="login-field-label"><label htmlFor="l-pass">{inviteMode || resetMode ? 'New password' : 'Password'}</label>{mode === 'login' && !inviteMode && !resetMode && <button type="button" onClick={() => changeMode('forgot')}>Forgot password?</button>}</div>
-            <span className="login-input"><Glyph name="lock" /><input id="l-pass" type={showPassword ? 'text' : 'password'} required minLength={mode === 'login' && !inviteMode && !resetMode ? 1 : 8} autoComplete={mode === 'login' && !inviteMode ? 'current-password' : 'new-password'} value={f.password} onChange={set('password')} placeholder={mode === 'login' ? 'Enter your password' : 'At least 8 characters'} /><button className="login-eye" type="button" onClick={() => setShowPassword(value => !value)} aria-label={showPassword ? 'Hide password' : 'Show password'}><Glyph name={showPassword ? 'eye-off' : 'eye'} /></button></span>
+            <span className="login-input"><Glyph name="lock" /><input id="l-pass" type={showPassword ? 'text' : 'password'} required minLength={mode === 'login' && !inviteMode && !resetMode ? 1 : 8} autoComplete={mode === 'login' && !inviteMode && !resetMode ? 'current-password' : 'new-password'} value={f.password} onChange={set('password')} placeholder={mode === 'login' ? 'Enter your password' : 'At least 8 characters'} /><button className="login-eye" type="button" onClick={() => setShowPassword(value => !value)} aria-label={showPassword ? 'Hide password' : 'Show password'}><Glyph name={showPassword ? 'eye-off' : 'eye'} /></button></span>
           </div>}
           {(inviteMode || resetMode) && <label className="login-field" htmlFor="l-confirm-pass"><span>Confirm password</span><span className="login-input"><Glyph name="lock" /><input id="l-confirm-pass" type={showPassword ? 'text' : 'password'} required minLength={8} autoComplete="new-password" value={f.confirmPassword} onChange={set('confirmPassword')} placeholder="Enter password again" /></span></label>}
           {err && <div className="login-error" role="alert">{err}</div>}
@@ -105,7 +103,7 @@ export default function Login({ onDone, onResetDone, inviteToken, verifyToken, r
           <button className="login-submit" disabled={busy || (inviteMode && (!invite || !!notice)) || (mode === 'signup' && !!notice)}>{busy ? 'Please wait…' : verifyMode || mode === 'resend' ? 'Resend verification' : resetMode ? 'Change password' : inviteMode ? 'Activate account' : mode === 'forgot' ? 'Send reset link' : mode === 'login' ? 'Log in' : 'Create account'}</button>
           {!inviteMode && !resetMode && !verifyMode && <div className="login-switch">{mode === 'login' ? <>New to LeadSathi? <button type="button" onClick={() => changeMode('signup')}>Create an account</button></> : <>Already have an account? <button type="button" onClick={() => changeMode('login')}>Log in</button></>}</div>}
           {!inviteMode && !resetMode && !verifyMode && mode === 'login' && <div className="login-secondary"><button type="button" onClick={() => changeMode('resend')}><Glyph name="refresh" />Resend verification email</button></div>}
-          {(inviteMode || verifyMode) && (notice || err) && <div className="login-secondary"><button type="button" onClick={() => { window.location.hash = '#home'; }}>Back to login</button></div>}
+          {(resetMode || ((inviteMode || verifyMode) && (notice || err))) && <div className="login-secondary"><button type="button" onClick={() => { window.location.hash = '#home'; }}>Back to login</button></div>}
         </form>
       </section>
     </main>

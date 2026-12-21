@@ -39,7 +39,7 @@ async function upload(path, file) {
 }
 
 const mapConv = c => ({
-  id: c.id, channel: c.channel_type, name: c.name || c.phone || 'Customer', phone: c.phone || '—',
+  id: c.id, createdAt:c.created_at, channel: c.channel_type, name: c.name || c.phone || 'Customer', phone: c.phone || '—',
   tag: c.tag, ai: c.ai_enabled, unread: c.unread, summary: c.summary, lead: c.lead_fields || {},
   assignedTo: c.assigned_to, assignedName: c.assigned_name,
   followupDueAt: c.followup_due_at, followupNote: c.followup_note || '', followupRemindedAt: c.followup_reminded_at,
@@ -96,6 +96,7 @@ export const realApi = {
   },
   logout,
   me: () => call('/api/me'),
+  overview: (start,end)=>call('/api/overview?'+new URLSearchParams({start,end,zone:Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'})),
   async stats() {
     const s = await call('/api/stats');
     const days = {};
@@ -108,8 +109,8 @@ export const realApi = {
     };
   },
   conversations: async tag => (await call(`/api/conversations?tag=${encodeURIComponent(tag || 'all')}&limit=1000`)).items.map(mapConv),
-  leadPage: async ({ tag = 'all', q = '', limit = 25, cursor } = {}) => {
-    const params = new URLSearchParams({ tag, q, limit: String(limit) });
+  leadPage: async ({ tag = 'all', q = '', limit = 25, cursor,channel='',since='',until='',sort='priority' } = {}) => {
+    const params = new URLSearchParams({ tag, q, channel,since,until,sort, limit: String(limit) });
     if (cursor) params.set('cursor', cursor);
     const result = await call(`/api/conversations?${params}`);
     return { ...result, items: result.items.map(mapConv) };

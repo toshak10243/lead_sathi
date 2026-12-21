@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { api } from '../api/index.js';
 import { csvCell, parseCsv } from '../lib/csv.js';
-import { Icon } from './ui.jsx';
+import { confirmAction, Icon } from './ui.jsx';
 
 const EMPTY_ITEM = { name: '', category: '', collection: '', price_min: '', price_max: '', description: '', tags: '', stock_status: 'in_stock' };
 const DEFAULT_RULES = { max_images_per_reply: 3, share_prices: true };
@@ -127,7 +127,7 @@ export default function MediaCatalog({ me, say }) {
   };
 
   const removeItem = async item => {
-    if (!window.confirm(`Delete "${item.name}" and its media?`)) return;
+    if (!await confirmAction(`Delete "${item.name}" and its media?`)) return;
     setBusy(true);
     try { await api.deleteCatalogItem(item.id); await load(); say('Catalog item deleted.'); }
     catch (error) { say(error.message); }
