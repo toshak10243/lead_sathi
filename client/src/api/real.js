@@ -115,6 +115,7 @@ export const realApi = {
     const result = await call(`/api/conversations?${params}`);
     return { ...result, items: result.items.map(mapConv) };
   },
+  previewConversation: async id => mapConv(await call(`/api/conversations/${id}`)),
   conversation: async id => {
     const conv = await call(`/api/conversations/${id}`);
     await call(`/api/conversations/${id}/read`, { method: 'POST' });

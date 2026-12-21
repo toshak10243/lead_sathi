@@ -51,7 +51,9 @@ export default function App() {
   const [positiveCount, setPositiveCount] = useState(0);
 
   const [chatRequest,requestChat]=useState(0);
-  const go = useCallback((id, convId) => {
+  const [settingsTab,setSettingsTab]=useState('business');
+  const go = useCallback((id, convId, tab='business') => {
+    setSettingsTab(tab);
     if (convId) { setOpenConv(convId); requestChat(n=>n+1); }
     setRoute(id);
     try { history.replaceState(null, '', '#' + id); } catch { /* sandboxed */ }
@@ -134,7 +136,7 @@ export default function App() {
           {selectedRoute === 'channels' && <Channels me={me} say={say} go={go} />}
           {selectedRoute === 'knowledge' && <Knowledge say={say} me={me} />}
           {selectedRoute === 'teams' && <Teams me={me} say={say} go={go} />}
-          {selectedRoute === 'settings' && <Settings me={me} setMe={setMe} say={say} />}
+          {selectedRoute === 'settings' && <Settings initialTab={settingsTab} me={me} setMe={setMe} say={say} />}
         </div>
 
       {toast && <div className="toast" role="status">{toast}</div>}

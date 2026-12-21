@@ -14,14 +14,14 @@ const TABS = [
 const DAYS = [['mon', 'Mon'], ['tue', 'Tue'], ['wed', 'Wed'], ['thu', 'Thu'], ['fri', 'Fri'], ['sat', 'Sat'], ['sun', 'Sun']];
 const INDUSTRIES = ['solar', 'real estate', 'clinic', 'coaching', 'interior design', 'other'];
 
-export default function Settings({ me, setMe, say }) {
+export default function Settings({ me, setMe, say, initialTab='business' }) {
   const [appearance,setAppearance]=useState(document.documentElement.dataset.theme);
   useEffect(()=>{
     const sync=()=>setAppearance(document.documentElement.dataset.theme);
     window.addEventListener('themechange',sync);
     return ()=>window.removeEventListener('themechange',sync);
   },[]);
-  const [tab, setTab] = useState('business');
+  const [tab, setTab] = useState(initialTab);
   const [biz, setBiz] = useState(null);
   const [saved, setSaved] = useState('');
   const [busy, setBusy] = useState(false);

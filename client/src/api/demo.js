@@ -287,6 +287,7 @@ export const demoApi = {
     return { items: filtered.slice(offset, offset + limit).map(summarize), total: filtered.length, counts,
       nextCursor: offset + limit < filtered.length ? String(offset + limit) : null };
   },
+  async previewConversation(id) { return clone(find(id)); },
   async conversation(id) { await wait(40); const c = find(id); c.unread = false; return {...clone(c), ...summarize(c)}; },
   async dueFollowups() { await wait(); return clone(convs.filter(c => c.followupDueAt && new Date(c.followupDueAt)<=new Date())
     .map(c => ({ id:c.id,name:c.name,phone:c.phone,channel_type:c.channel,tag:c.tag,
