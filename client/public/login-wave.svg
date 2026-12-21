@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 900" preserveAspectRatio="xMidYMax slice" aria-hidden="true">
+  <defs>
+    <linearGradient id="ribbon" x1="0" y1="1" x2="1" y2="0" gradientUnits="objectBoundingBox">
+      <stop stop-color="#FF651C" stop-opacity=".03"/>
+      <stop offset=".18" stop-color="#FF751D" stop-opacity=".55"/>
+      <stop offset=".42" stop-color="#FFB52C" stop-opacity=".82"/>
+      <stop offset=".7" stop-color="#FF8121" stop-opacity=".43"/>
+      <stop offset="1" stop-color="#FF5C23" stop-opacity=".03"/>
+    </linearGradient>
+    <filter id="glow" x="-40%" y="-80%" width="180%" height="260%"><feGaussianBlur stdDeviation="16"/></filter>
+    <filter id="soft" x="-40%" y="-80%" width="180%" height="260%"><feGaussianBlur stdDeviation="4"/></filter>
+    <pattern id="dust" width="137" height="103" patternUnits="userSpaceOnUse">
+      <circle cx="17" cy="67" r="1" fill="#FF8B35" opacity=".45"/>
+      <circle cx="72" cy="30" r=".7" fill="#FFB647" opacity=".55"/>
+      <circle cx="126" cy="84" r=".8" fill="#FF6D1F" opacity=".4"/>
+      <circle cx="110" cy="17" r=".55" fill="#FFAB41" opacity=".3"/>
+    </pattern>
+  </defs>
+  <path d="M-90 742 C108 910 221 673 350 753 S524 920 721 695 S878 399 991 484 S1084 755 1240 754" fill="none" stroke="#F47A19" stroke-width="67" opacity=".29" filter="url(#glow)"/>
+  <path d="M-96 755 C104 922 226 684 357 768 S527 922 729 706 S879 404 999 494 S1080 760 1245 755" fill="none" stroke="#FF9B24" stroke-width="22" opacity=".28" filter="url(#soft)"/>
+  <g fill="none" stroke="url(#ribbon)" stroke-width="1.25">
+    <path d="M-120 708 C88 876 232 649 349 737 S515 909 707 686 S866 385 975 477 S1070 748 1231 729"/>
+    <path d="M-120 714 C88 882 232 655 349 743 S515 915 707 692 S866 391 975 483 S1070 754 1231 735"/>
+    <path d="M-120 720 C88 888 232 661 349 749 S515 921 707 698 S866 397 975 489 S1070 760 1231 741"/>
+    <path d="M-120 726 C88 894 232 667 349 755 S515 927 707 704 S866 403 975 495 S1070 766 1231 747"/>
+    <path d="M-120 732 C88 900 232 673 349 761 S515 933 707 710 S866 409 975 501 S1070 772 1231 753"/>
+    <path d="M-120 738 C88 906 232 679 349 767 S515 939 707 716 S866 415 975 507 S1070 778 1231 759"/>
+    <path d="M-120 744 C88 912 232 685 349 773 S515 945 707 722 S866 421 975 513 S1070 784 1231 765"/>
+    <path d="M-120 750 C88 918 232 691 349 779 S515 951 707 728 S866 427 975 519 S1070 790 1231 771"/>
+    <path d="M-120 756 C88 924 232 697 349 785 S515 957 707 734 S866 433 975 525 S1070 796 1231 777"/>
+    <path d="M-120 762 C88 930 232 703 349 791 S515 963 707 740 S866 439 975 531 S1070 802 1231 783"/>
+    <path d="M-120 768 C88 936 232 709 349 797 S515 969 707 746 S866 445 975 537 S1070 808 1231 789"/>
+    <path d="M-120 774 C88 942 232 715 349 803 S515 975 707 752 S866 451 975 543 S1070 814 1231 795"/>
+    <path d="M-120 780 C88 948 232 721 349 809 S515 981 707 758 S866 457 975 549 S1070 820 1231 801"/>
+    <path d="M-120 786 C88 954 232 727 349 815 S515 987 707 764 S866 463 975 555 S1070 826 1231 807"/>
+    <path d="M-120 792 C88 960 232 733 349 821 S515 993 707 770 S866 469 975 561 S1070 832 1231 813"/>
+    <path d="M-120 798 C88 966 232 739 349 827 S515 999 707 776 S866 475 975 567 S1070 838 1231 819"/>
+  </g>
+  <path d="M-100 702 C160 885 263 652 380 744 S551 870 736 669 S873 397 1013 492" fill="none" stroke="#FFB848" stroke-width="2" opacity=".36" filter="url(#soft)"/>
+  <path d="M0 625h1120v275H0z" fill="url(#dust)" opacity=".7"/>
+</svg>

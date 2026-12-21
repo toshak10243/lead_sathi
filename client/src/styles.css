@@ -421,6 +421,81 @@ td.sum{color:var(--ink-2);max-width:360px}
 .login-art h2{font-size:40px;font-weight:800;line-height:1.1;max-width:14ch;position:relative;z-index:1}
 .login-form{display:grid;place-items:center;padding:32px max(16px,env(safe-area-inset-right,0px)) 32px max(16px,env(safe-area-inset-left,0px))}
 .login-form form{width:min(380px,100%);display:flex;flex-direction:column;gap:14px}
+
+/* Login and account recovery share the same dark canvas. */
+.login-page{--login-bg:#090c16;--login-card:#151a26;--login-edge:#2a3140;--login-input:#0e121d;--login-text:#f5f6fb;--login-muted:#9ca5b9;min-height:100vh;position:relative;isolation:isolate;overflow:hidden;background:radial-gradient(ellipse at 24% 72%,#121622 0%,transparent 45%),var(--login-bg);color:var(--login-text);font-family:Inter,"Segoe UI",Arial,sans-serif}
+.login-page-light{--login-bg:#f5f7fc;--login-card:#fff;--login-edge:#dce0ea;--login-input:#f7f8fc;--login-text:#171b28;--login-muted:#657085;background:radial-gradient(ellipse at 25% 70%,#fff3e9 0%,transparent 50%),var(--login-bg)}
+.login-wave{position:absolute;inset:0;background:url('/login-wave.svg') center bottom/cover no-repeat;pointer-events:none;z-index:-1}
+.login-page-light .login-wave{opacity:.35}
+.login-header{height:76px;display:flex;align-items:center;justify-content:space-between;padding-left:clamp(24px,6.2vw,92px);padding-right:clamp(24px,5.8vw,92px);position:relative;z-index:1}
+.login-brand{display:flex;align-items:center;gap:8px;font-size:15px;font-weight:750;letter-spacing:-.03em}
+.login-brand svg{width:25px;height:25px;flex:none}
+.login-theme{width:26px;height:26px;display:grid;place-items:center;border:1px solid #252c3b;border-radius:50%;background:#171c28;color:#bdc4d1;padding:0}
+.login-theme:hover{border-color:#ffad66;color:#ffad66}
+.login-page-light .login-theme{background:#fff;border-color:#dce0ea;color:#485166}
+.login-theme svg{width:13px;height:13px}
+.login-main{min-height:calc(100vh - 76px);display:grid;grid-template-columns:minmax(0,1fr) clamp(280px,34vw,370px);gap:clamp(36px,7vw,120px);align-items:center;padding:0 clamp(24px,8vw,120px) 42px clamp(24px,6.2vw,92px);position:relative;z-index:1}
+.login-hero{transform:translateY(-30px);align-self:center}
+.login-hero h1{font-family:Inter,"Segoe UI",Arial,sans-serif;font-size:clamp(40px,5.65vw,73px);line-height:1.01;letter-spacing:-.067em;font-weight:800;white-space:nowrap}
+.login-hero h1 em{font-style:normal;background:linear-gradient(95deg,#ffc078 0%,#ff8b3d 88%);-webkit-background-clip:text;background-clip:text;color:transparent}
+.login-hero p{font-size:clamp(11px,1.05vw,15px);line-height:1.6;color:var(--login-muted);max-width:35ch;margin:19px 0 0}
+.login-card{width:100%;align-self:start;margin-top:50px;background:var(--login-card);border:1px solid var(--login-edge);border-radius:16px;box-shadow:0 24px 60px rgba(0,0,0,.3);padding:25px 24px 22px}
+.login-page-light .login-card{box-shadow:0 24px 60px rgba(26,34,57,.12)}
+.login-card form{display:flex;flex-direction:column;gap:13px;min-width:0}
+.login-card-heading{margin-bottom:4px}
+.login-card-heading h2{font-family:Inter,"Segoe UI",Arial,sans-serif;font-size:21px;letter-spacing:-.045em;line-height:1.2;font-weight:760}
+.login-card-heading p{font-size:11px;line-height:1.45;color:var(--login-muted);margin:6px 0 0}
+.login-field{display:flex;flex-direction:column;gap:6px;font-size:10px;font-weight:650;color:var(--login-text)}
+.login-field-label{display:flex;align-items:center;justify-content:space-between;gap:6px}
+.login-field-label button,.login-switch button{border:0;background:none;padding:0;color:#ff9f5a;font-size:inherit;font-weight:650}
+.login-field-label button:hover,.login-switch button:hover{text-decoration:underline}
+.login-input{display:flex;align-items:center;gap:8px;min-height:33px;padding:0 9px;background:var(--login-input);border:1px solid var(--login-edge);border-radius:7px;color:#a4aec1;transition:border-color .15s,box-shadow .15s}
+.login-input:focus-within{border-color:#ff9b50;box-shadow:0 0 0 2px rgba(255,145,65,.16)}
+.login-input svg{flex:none;width:13px;height:13px}
+.login-input input{width:100%;min-width:0;height:31px;padding:0;border:0;outline:0;background:transparent;color:var(--login-text);font-size:11px}
+.login-input input::placeholder{color:#828da3;opacity:1}
+.login-eye{border:0;background:none;color:#a4aec1;display:grid;place-items:center;padding:2px;flex:none}
+.login-eye:hover{color:#ffad66}
+.login-submit{width:100%;height:33px;border:0;border-radius:6px;background:linear-gradient(90deg,#ffb365,#ff863c);color:#24180e;font-weight:750;font-size:11px;margin-top:3px}
+.login-submit:hover{filter:brightness(1.06)}
+.login-submit:disabled{opacity:.55;cursor:not-allowed}
+.login-switch{text-align:center;color:var(--login-muted);font-size:10px;margin-top:1px}
+.login-secondary{border-top:1px solid var(--login-edge);margin-top:1px;padding-top:12px;text-align:center}
+.login-secondary button{display:inline-flex;align-items:center;justify-content:center;gap:6px;border:0;background:none;color:var(--login-muted);font-size:10px;padding:0}
+.login-secondary button:hover{color:#ffad66}
+.login-secondary svg{width:12px;height:12px}
+.login-error,.login-message{font-size:11px;line-height:1.4;border-radius:7px;padding:9px 10px;overflow-wrap:anywhere}
+.login-error{color:#ffb0a8;background:rgba(217,66,53,.13);border:1px solid rgba(217,66,53,.25)}
+.login-message{color:var(--login-text);background:rgba(255,157,65,.1);border:1px solid rgba(255,157,65,.22)}
+@media(min-width:1050px){
+  .login-card{padding:31px 30px 28px}
+  .login-card form{gap:16px}
+  .login-card-heading h2{font-size:26px}
+  .login-card-heading p{font-size:13px}
+  .login-field{font-size:12px}
+  .login-input{min-height:41px}
+  .login-input input{height:39px;font-size:13px}
+  .login-submit{height:42px;font-size:13px}
+  .login-switch,.login-secondary button{font-size:12px}
+}
+@media(max-width:700px){
+  .login-page{overflow:auto}
+  .login-header{height:66px}
+  .login-main{display:flex;flex-direction:column;align-items:stretch;justify-content:flex-start;gap:28px;padding-bottom:50px}
+  .login-hero{transform:none;margin-top:38px}
+  .login-hero h1{font-size:clamp(36px,9vw,52px)}
+  .login-hero p{font-size:12px;max-width:38ch}
+  .login-card{max-width:390px;align-self:center;margin-top:0}
+  .login-wave{background-size:auto 70%;background-position:40% bottom;opacity:.55}
+  .login-card-heading h2{font-size:24px}
+  .login-card-heading p{font-size:13px}
+  .login-field{font-size:12px}
+  .login-input{min-height:44px}
+  .login-input input{height:42px;font-size:14px}
+  .login-submit{height:44px;font-size:14px}
+  .login-switch,.login-secondary button{font-size:12px}
+}
+@media(max-width:380px){.login-hero h1{font-size:36px}.login-card{padding:22px 18px}}
 .err{color:var(--hot);font-size:14px}
 
 
