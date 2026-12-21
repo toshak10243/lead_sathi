@@ -1,8 +1,20 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react';
 import { api } from '../api/index.js';
 import { leadFields } from '../lib/fields.js';
-import { confirmAction, Icon, Avatar, Tag, Switch, ScoreRing, CHANNELS, ChannelChip, timeAgo, clock } from '../components/ui.jsx';
+import { confirmAction, Icon, Avatar, Tag, Switch, ScoreRing, CHANNELS, timeAgo, clock } from '../components/ui.jsx';
 import { CallButton, CallHistory } from '../components/CallControls.jsx';
+
+import './inbox.css';
+
+const channelName = key => CHANNELS[key]?.label || key;
+const place = lead => lead?.city || lead?.location || lead?.preferred_area;
+function ContactAvatar({conv, size}) {
+  const colors=['--primary','--info','--c-ig','--teal','--c-fb','--danger'];
+  const hash=Array.from(conv.name).reduce((n,c)=>(n*31+c.charCodeAt(0))>>>0,0);
+  return <div className="contact-avatar" style={{'--tint':'var('+colors[hash%colors.length]+')'}}>
+    <Avatar name={conv.name} channel={conv.channel} size={size}/>
+  </div>;
+}
 
 const FILTERS = [['all', 'All'], ['hot', 'Hot'], ['warm', 'Warm'], ['new', 'New'], ['cold', 'Junk']];
 const QUICK = ['3kW ka total kitna padega?', 'Subsidy kab tak aati hai?', 'EMI milegi?', 'Mera bill 4500 hai', 'Battery wala system hai?', 'Discount doge?', 'Manager se baat karni hai'];
@@ -16,9 +28,45 @@ export default function Inbox({ me, openId, setOpenId, say }) {
   const [q, setQ] = useState('');
   const [conv, setConv] = useState(null);
   const [typing, setTyping] = useState(false);
-  const [leadOpen, setLeadOpen] = useState(!!openId || matchMedia('(min-width:1241px)').matches);
-  const [chatOpen, setChatOpen] = useState(!!openId);
+  const [leadOpen, setLeadOpen] = useState(matchMedia('(min-width:1151px)').matches);
+  const [chatOpen, setChatOpen] = useState(!!openId && matchMedia("(max-width:780px)").matches);
 
+  const drafts=useRef(new Map());
+  const search=useRef(null);
+  const request=useRef(0);
+  const selected=useRef(openId);
+  React.useLayoutEffect(()=>{selected.current=openId},[openId]);
+  useEffect(()=>{
+    const viewport=window.visualViewport;
+    if(!viewport)return;
+    const shell=search.current.closest('.inbox-shell');
+    const resize=()=>{
+      if(window.innerWidth<=780 && viewport.scale===1){
+        shell.style.setProperty('--chat-height',viewport.height+'px');
+      }else shell.style.removeProperty('--chat-height');
+    };
+    resize();
+    viewport.addEventListener('resize',resize);
+    return ()=>{
+      viewport.removeEventListener('resize',resize);
+      shell.style.removeProperty('--chat-height');
+    };
+  },[]);
+  useEffect(()=>{
+    const wide=matchMedia('(min-width:1151px)');
+    const resize=()=>setLeadOpen(wide.matches);
+    const focus=()=>{
+      setChatOpen(false);
+      if(window.innerWidth<=780){setOpenId(null);setConv(null)}
+      requestAnimationFrame(()=>search.current?.focus());
+    };
+    wide.addEventListener('change',resize);
+    window.addEventListener('focus-chat-search',focus);
+    return ()=>{
+      wide.removeEventListener('change',resize);
+      window.removeEventListener('focus-chat-search',focus);
+    };
+  },[setOpenId]);
   const [listState,setListState]=useState('Loading…');
   const sequence=useRef(0);
   const loadList = useCallback(async()=>{
@@ -28,11 +76,28 @@ export default function Inbox({ me, openId, setOpenId, say }) {
       if(id===sequence.current){setList(rows);setListState('')}
     }catch(error){if(id===sequence.current)setListState(error.message)}
   },[filter]);
-  const loadConv = useCallback(id => id && api.conversation(id).then(setConv).catch(e => { setConv(null); say?.(e.message); }), [say]);
+  const loadConv = useCallback(async id=>{
+    if(id!==selected.current)return;
+    const token=++request.current;
+    if(!id)return;
+    try{
+      const next=await api.conversation(id);
+      if(token===request.current){
+        setConv(next);
+        setList(rows=>rows.map(c=>c.id===id?{...c,unread:false}:c));
+      }
+    }catch(error){
+      if(token===request.current){setConv(null);say(error.message)}
+    }
+  },[say]);
 
   useEffect(() => { loadList(); }, [loadList]);
   useEffect(() => {
-    if (!openId && list[0]) setOpenId(list[0].id);
+    const desktop=matchMedia('(min-width:781px)');
+    const autoSelect=()=>{if(desktop.matches&&!openId&&list[0])setOpenId(list[0].id)};
+    autoSelect();
+    desktop.addEventListener('change',autoSelect);
+    return ()=>desktop.removeEventListener('change',autoSelect);
   }, [list, openId, setOpenId]);
   useEffect(() => { loadConv(openId); }, [openId, loadConv]);
   useEffect(() => {
@@ -53,23 +118,30 @@ export default function Inbox({ me, openId, setOpenId, say }) {
   }, [me?.user?.role, openId, loadConv, loadList]);
   useEffect(() => { setTyping(false); }, [openId]);
 
-  const shown = list.filter(c=>(!channel||c.channel===channel)&&(!unread||c.unread)).filter(c => !q || (c.name + ' ' + (c.phone || '') + ' ' + (c.lastBody || '')).toLowerCase().includes(q.toLowerCase()));
+  const term=q.trim().toLowerCase();
+  const matches=list.filter(c=>(!channel||c.channel===channel)&&(!term||
+    [c.name,c.phone,c.lastBody,c.channel,channelName(c.channel),place(c.lead),c.summary,
+      ...(c.id===conv?.id ? conv.messages?.map(m=>m.body)||[] : [])]
+      .some(v=>v?.toLowerCase?.().includes(term)) ||
+    (/^[+\d -]+$/.test(term)&&term.match(/\d/)&&c.phone?.replace(/\D/g,'').includes(term.replace(/\D/g,'')))));
+  const shown=matches.filter(c=>!unread||c.unread);
   const pick = id => { setOpenId(id); setChatOpen(true); };
 
   return (
     <div className={'inbox' + (chatOpen ? ' chat-open' : '') + (leadOpen ? ' lead-open' : '')} style={{ height: '100%' }} onClick={e => { if (leadOpen && e.target === e.currentTarget) setLeadOpen(false); }}>
       <aside className="ilist" aria-label="Conversations">
         <div className="ilist-h">
+          <h1>Conversations <small>{shown.length}</small></h1>
           {api.mode === 'demo' && (
             <button className="btn sun" onClick={async () => { const id = await api.newAdLead(); setFilter('all'); pick(id); }}>
               <Icon name="megaphone" />Simulate a new ad lead
             </button>
           )}
-          <label className="search"><Icon name="search" /><span className="sr">Search</span><input placeholder="Search name, number or message" value={q} onChange={e => setQ(e.target.value)} /></label>
+          <label className="search"><Icon name="search" /><span className="sr">Search</span><input ref={search} type="search" placeholder="Search chats or messages" value={q} onChange={e => setQ(e.target.value)} /><kbd>/</kbd></label>
           <div className="tools"><select className="select" aria-label="Channel" value={channel} onChange={e=>setChannel(e.target.value)}>
-            <option value="">All channels</option>{[...new Set(list.map(c=>c.channel))].map(k=><option value={k} key={k}>{CHANNELS[k]?.label||k}</option>)}</select>
-            <label><input type="checkbox" checked={unread} onChange={e=>onlyUnread(e.target.checked)}/> Unread ({list.filter(c=>c.unread).length})</label></div>
-          <div className="seg" role="group" aria-label="Filter">
+            <option value="">All channels</option>{[...new Set([...Object.keys(CHANNELS),...list.map(c=>c.channel)])].map(k=><option value={k} key={k}>{CHANNELS[k]?.label||k}</option>)}</select>
+            <button className="unread-filter" aria-pressed={unread} onClick={()=>onlyUnread(!unread)}>Unread ({matches.filter(c=>c.unread).length})</button></div>
+          <div className="chat-tabs" role="group" aria-label="Filter">
             {FILTERS.map(([k, l]) => <button key={k} aria-pressed={filter === k} onClick={() => setFilter(k)}>{l}</button>)}
           </div>
         </div>
@@ -77,97 +149,79 @@ export default function Inbox({ me, openId, setOpenId, say }) {
           {shown.length === 0 && <p className="muted" style={{ padding: 20, textAlign: 'center' }}>{listState||'No chats found'} {listState&&listState!=='Loading…'&&<button className="btn sm" onClick={loadList}>Retry</button>}</p>}
           {shown.map(c => (
             <button key={c.id} className="conv" role="option" aria-selected={c.id === openId} onClick={() => pick(c.id)}>
-              <Avatar name={c.name} channel={c.channel} />
-              <div style={{ minWidth: 0 }}>
-                <div className="n">{c.unread && <span className="ud" />}{c.name}</div>
-                <div className="p">{c.lastSender === 'ai' ? 'AI: ' : c.lastSender === 'owner' ? 'You: ' : ''}{c.lastBody}</div>
+              <ContactAvatar conv={c}/>
+              <div className="preview">
+                <div className="line"><b>{c.name}</b>{c.unread && <i aria-label="Unread"/>}<time>{timeAgo(c.lastAt)}</time></div>
+                <div className="p">{c.lastBody}</div>
+                <div className="line"><span>{channelName(c.channel)}</span><Tag tag={c.tag}/></div>
               </div>
-              <div className="r"><span className="time">{timeAgo(c.lastAt)}</span><Tag tag={c.tag} /></div>
             </button>
           ))}
         </div>
       </aside>
 
-      {conv ? (
-        <Chat
+      {conv && conv.id===openId ? (
+        <Chat key={conv.id} drafts={drafts.current} leadOpen={leadOpen}
           conv={conv}
           typing={typing}
           say={say}
-          onBack={() => setChatOpen(false)}
+          onBack={() => {setChatOpen(false);setOpenId(null);setConv(null)}}
           onLead={() => setLeadOpen(v=>!v)}
           onToggleAi={v => {
-            setConv(prev => prev ? { ...prev, ai: v } : prev);
+            setConv(prev => prev?.id===conv.id ? { ...prev, ai: v } : prev);
             setList(prev => prev.map(c => c.id === conv.id ? { ...c, ai: v } : c));
           }}
         />
-      ) : <section className="ichat" />}
-      {conv && leadOpen && <LeadPanel conv={conv} fields={FIELDS} me={me} onClose={() => setLeadOpen(false)}
-        onSaved={() => loadConv(conv.id)} onDeleted={() => { setConv(null); setOpenId(null); setLeadOpen(false); loadList(); }} say={say} />}
+      ) : <section className="ichat"><button className="btn backbtn" onClick={()=>setChatOpen(false)}>Back to conversations</button></section>}
+      {conv && conv.id===openId && leadOpen && <LeadPanel key={'lead-'+conv.id} conv={conv} fields={FIELDS} me={me} onClose={() => setLeadOpen(false)}
+        onSaved={() => loadConv(conv.id)} onDeleted={() => { setConv(null); setOpenId(null); setList([]); setChatOpen(false); setLeadOpen(false); loadList(); }} say={say} />}
     </div>
   );
 }
 
-function Chat({ conv, typing, say, onBack, onLead, onToggleAi }) {
-  const [text, setText] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [localAi, setLocalAi] = useState(conv.ai);
-
-  useEffect(() => {
-    setLocalAi(conv.ai);
-  }, [conv.id, conv.ai]);
-
+function Chat({ drafts, leadOpen, conv, typing, say, onBack, onLead, onToggleAi }) {
+  const [changing,setChanging]=useState(false);
   const box = useRef(null);
-  useEffect(() => { box.current && (box.current.scrollTop = box.current.scrollHeight); }, [conv.messages?.length, typing]);
-  const ch = CHANNELS[conv.channel] || CHANNELS.website;
-  const ownerMode = !localAi;
-
-  const send = async (t = text) => {
-    t = t.trim(); if (!t || busy) return;
-    setText(''); setBusy(true);
-    try {
-      if (ownerMode) await api.sendOwner(conv.id, t);
-      else if (api.customerSay) await api.customerSay(conv.id, t);
-    } catch (e) { say(e.message); }
-    setBusy(false);
-  };
-
+  const atBottom=useRef(true);
+  React.useLayoutEffect(()=>{
+    if(atBottom.current)box.current.scrollTop=box.current.scrollHeight;
+  },[conv.messages,typing,leadOpen]);
+  const location=place(conv.lead)||conv.phone;
   let lastDay = '';
   return (
     <section className="ichat" aria-label="Chat">
       <div className="ichat-h">
-        <button className="btn ghost sm backbtn" onClick={onBack}><Icon name="back" />Inbox</button>
-        <Avatar name={conv.name} channel={conv.channel} />
-        <div className="who"><b>{conv.name}</b><span>{ch.label}{conv.phone && conv.phone !== '—' ? ' · ' + conv.phone : ''}</span></div>
-        <div className="aitoggle">
-          <span>{localAi ? 'AI is replying' : 'You are replying'}</span>
-          <Switch on={!!localAi} label="AI agent on/off" onChange={async v => {
-            setLocalAi(v);
-            onToggleAi && onToggleAi(v);
-            try {
-              await api.update(conv.id, { ai: v });
-            } catch (e) {
-              setLocalAi(!v);
-              onToggleAi && onToggleAi(!v);
-              say && say(e.message);
-            }
-          }} />
+        <button aria-label="Back to conversations" className="iconbtn backbtn" onClick={onBack}><Icon name="back" /></button>
+        <ContactAvatar conv={conv}/>
+        <div className="who"><b>{conv.name}</b><span>{channelName(conv.channel)}{location && location!=='—'?' · '+location:''}</span></div>
+        <div className="aitoggle" title={conv.ai?'AI is replying. Switch off to reply manually.':'Manual replies. Switch on to resume AI.'}>
+          AI
+          <Switch on={!!conv.ai} label="AI agent on/off" onChange={async v=>{
+            if(changing)return;
+            setChanging(true);
+            try{await api.update(conv.id,{ai:v});onToggleAi(v)}
+            catch(error){say(error.message)}
+            finally{setChanging(false)}
+          }}/>
         </div>
         <CallButton conversationId={conv.id} phone={conv.phone} name={conv.name} say={say} compact />
-        <button className="btn sm leadbtn" onClick={onLead}>Lead card</button>
+        <button className="iconbtn panel-toggle" title="Lead details" aria-label="Lead details" aria-expanded={leadOpen} onClick={onLead}>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></svg>
+        </button>
       </div>
 
-      <div className="msgs" ref={box} aria-live="polite">
+      <div className="msgs" ref={box} onScroll={({currentTarget:e})=>{atBottom.current=e.scrollHeight-e.scrollTop-e.clientHeight<60}} onLoadCapture={()=>{if(atBottom.current)box.current.scrollTop=box.current.scrollHeight}} aria-live="polite">
         {conv.adSource && <div className="adsrc"><Icon name="megaphone" style={{ width: 14, height: 14 }} />{conv.adSource.source}: <b>{conv.adSource.headline}</b></div>}
         {conv.messages?.map(m => {
           const day = new Date(m.at).toDateString();
-          const sep = day !== lastDay ? (lastDay = day, <div className="daysep" key={'d' + m.id}>{day === new Date().toDateString() ? 'Today' : new Date(m.at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}</div>) : null;
+          const sep = day !== lastDay ? (lastDay = day, <div className="daysep" key={'d' + m.id}>{day === new Date().toDateString() ? 'Today' : new Date(m.at).toLocaleDateString('en-IN', { day: 'numeric', month: 'long' })}</div>) : null;
           if (m.sender === 'system') return <React.Fragment key={m.id}>{sep}<div className="sysmsg">{m.body}</div></React.Fragment>;
           return (
             <React.Fragment key={m.id}>
               {sep}
-              <div className={'bub ' + m.sender}>
-                <span className="by">{m.sender === 'ai' ? <><Icon name="spark" />AI Agent</> : m.sender === 'owner' ? 'You' : conv.name.split(' ')[0]}</span>
-                {m.body}
+              <div className={'message ' + m.sender}>
+                <span className="by">{m.sender === 'ai' ? <><Icon name="bot" />AI agent</> : m.sender === 'owner' ? 'You' : conv.name.split(' ')[0]} <time>{clock(m.at)}</time></span>
+                <div className="bubble">{m.body?.split(/(https?:\/\/[^\s]+)/g).map((part,i)=>i%2?<a key={i} href={part} target="_blank" rel="noreferrer">{part}</a>:part)}
                 {m.media?.map(asset => (
                   <div className="message-attachment" key={asset.id || asset.url}>
                     {asset.type === 'image' ? <a href={asset.url} target="_blank" rel="noreferrer"><img src={asset.url} alt={asset.item_name || asset.name || 'Shared product'} /></a> :
@@ -176,7 +230,7 @@ function Chat({ conv, typing, say, onBack, onLead, onToggleAi }) {
                     {asset.item_name && <span>{asset.item_name}</span>}
                   </div>
                 ))}
-                <span className="t">{clock(m.at)}{m.sender !== 'customer' && m.status ? ' · ' + ({local:'Test only',available:'Available in widget',failed:'Failed',sent:'Sent',delivered:'Delivered',read:'Read'}[m.status] || m.status) : ''}</span>
+                </div><span className="t">{m.sender !== 'customer' && m.status ? ({local:'Test only',available:'Available in widget',failed:'Failed',sent:'Sent',delivered:'Delivered',read:'Read'}[m.status] || m.status) : ''}</span>
                 {m.error && <span role="alert">{m.error}</span>}
               </div>
             </React.Fragment>
@@ -185,42 +239,67 @@ function Chat({ conv, typing, say, onBack, onLead, onToggleAi }) {
         {typing && <div className="typing">AI is typing <i /><i /><i /></div>}
       </div>
 
-      <div className="composer">
-        {ownerMode ? (
-          <div className="mode owner"><span className="k">You are replying.</span> The AI is paused. Turn the switch on to hand the chat back.</div>
-        ) : (api.mode === 'demo' || conv.test) ? (
-          <>
-            <div className="mode"><span className="k">{api.mode === 'demo' ? 'Demo:' : 'Sample chat:'}</span> you are the customer. Ask anything and the AI agent will reply.</div>
-            <div className="quick">{QUICK.map(t => <button key={t} disabled={busy} onClick={() => send(t)}>{t}</button>)}</div>
-          </>
-        ) : (
-          <div className="mode"><span className="k">The AI is handling this chat.</span> Turn the switch off above to reply yourself.</div>
-        )}
-        {(ownerMode || api.mode === 'demo' || conv.test) && (
-          <form className="sendrow" onSubmit={e => { e.preventDefault(); send(); }}>
-            <label className="sr" htmlFor="msg">Message</label>
-            <input id="msg" className="input" autoComplete="off" value={text} onChange={e => setText(e.target.value)}
-              placeholder={ownerMode ? 'Write your reply to the customer…' : 'Type as the customer…'} />
-            <button className={'btn ' + (ownerMode ? 'ink' : 'sun')} disabled={busy || !text.trim()}><Icon name="send" />{ownerMode ? 'Reply' : 'Send'}</button>
-          </form>
-        )}
-      </div>
+      <Composer key={String(conv.ai)} conv={conv} drafts={drafts} say={say} changing={changing}/>
     </section>
   );
+}
+
+function Composer({conv,drafts,say,changing}){
+  const manual=!conv.ai;
+  const key=conv.id+':'+manual;
+  const [text,setText]=useState(()=>drafts.get(key)||'');
+  const [busy,setBusy]=useState(false);
+  const field=useRef(null);
+  React.useLayoutEffect(()=>{
+    if(!field.current)return;
+    field.current.style.height='auto';
+    field.current.style.height=field.current.scrollHeight+'px';
+  },[text]);
+  if(!manual && api.mode!=='demo' && !conv.test)
+    return <div className="compose">AI is replying · Turn AI off to reply manually.</div>;
+  const change=value=>{
+    if(value)drafts.set(key,value);else drafts.delete(key);
+    setText(value);
+  };
+  const send=async suggestion=>{
+    const body=(suggestion||text).trim();
+    if(!body||busy||changing)return;
+    setBusy(true);
+    try{
+      if(manual)await api.sendOwner(conv.id,body);
+      else await api.customerSay(conv.id,body);
+      if(!suggestion && drafts.get(key)===text)change('');
+    }catch(error){say(error.message)}
+    finally{setBusy(false)}
+  };
+  return <div className="compose">
+    {!manual&&<div className="quick">{QUICK.map(t=><button key={t} disabled={busy||changing} onClick={()=>send(t)}>{t}</button>)}</div>}
+    <form onSubmit={e=>{e.preventDefault();send()}}>
+      <textarea ref={field} rows={1} aria-label="Message" placeholder={manual?'Write your reply…':'Type as the customer…'}
+        value={text} onChange={e=>change(e.target.value)} onKeyDown={e=>{
+          if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent.isComposing){e.preventDefault();send()}
+        }}/>
+      <div className="line">
+        <span>{manual?'Manual reply':(api.mode==='demo'?'Demo':'Sample chat')+' · You’re the customer'}</span>
+        <button className="btn sun" disabled={busy||changing||!text.trim()}><Icon name="send"/>{busy?'Sending…':'Send'}</button>
+      </div>
+    </form>
+  </div>
 }
 
 function LeadPanel({ conv, fields: FIELDS, me, onClose, onDeleted, onSaved, say }) {
   const drawer=useRef(null);
   useEffect(()=>{
     const panel=drawer.current;
-    const narrow=matchMedia('(max-width:1240px)');
+    const narrow=matchMedia('(max-width:1150px)');
     const sync=()=>{
       panel.close();
-      if(narrow.matches)panel.showModal();else panel.show();
+      if(narrow.matches)panel.showModal();else panel.setAttribute("open","");
     };
     sync();narrow.addEventListener('change',sync);
     return ()=>{panel.close();narrow.removeEventListener('change',sync)};
   },[]);
+  const interest=conv.lead?.capacity || conv.lead?.config || conv.lead?.need || conv.lead?.looking_for;
   const filled = FIELDS.filter(([k]) => conv.lead?.[k]).length;
   const asked = conv.messages?.filter(m => m.sender === 'ai').length || 0;
   const first = conv.messages?.[0];
@@ -231,50 +310,59 @@ function LeadPanel({ conv, fields: FIELDS, me, onClose, onDeleted, onSaved, say 
   };
   const [dueAt,setDueAt]=useState(localDateTime(conv.followupDueAt));
   const [note,setNote]=useState(conv.followupNote || '');
+  const [feedback,report]=useState('');
   const [saving,setSaving]=useState(false);
   useEffect(() => { setDueAt(localDateTime(conv.followupDueAt)); setNote(conv.followupNote || ''); },[conv.id,conv.followupDueAt,conv.followupNote]);
   const saveFollowup=async complete => {
-    if (!complete && (!dueAt || !Number.isFinite(new Date(dueAt).getTime()))) return say?.('Choose a follow-up date and time');
-    setSaving(true);
+    if (!complete && (!dueAt || !Number.isFinite(new Date(dueAt).getTime()))) return report('Choose a follow-up date and time');
+    report("");setSaving(true);
     try {
       const result=await api.saveFollowup(conv.id,complete ? null : new Date(dueAt).toISOString(),complete ? '' : note);
       setDueAt(localDateTime(result.followup_due_at)); setNote(result.followup_note || '');
       onSaved?.();
-      say?.(complete ? 'Follow-up completed' : 'Follow-up scheduled');
-    } catch (error) { say?.(error.message); }
+      report(complete ? 'Follow-up completed' : 'Follow-up scheduled');
+    } catch (error) { report(error.message); }
     finally { setSaving(false); }
   };
   return (
     <dialog ref={drawer} onCancel={onClose} onClick={e=>{if(e.target===e.currentTarget&&e.clientX<drawer.current.getBoundingClientRect().left)onClose()}} className="ilead" aria-label="Lead details">
-      <button className="btn ghost sm leadbtn" style={{ alignSelf: 'flex-end' }} onClick={onClose}><Icon name="x" />Close</button>
-      <div className="ilead-top">
-        <Avatar name={conv.name} channel={conv.channel} size="lg" />
-        <div style={{ minWidth: 0, flex: 1 }}><b>{conv.name}</b><span className="phone">{conv.phone || '—'}</span>
-          <div style={{ display: 'flex', gap: 6, marginTop: 6, flexWrap: 'wrap' }}><Tag tag={conv.tag} /><ChannelChip type={conv.channel} /></div></div>
-        <CallButton conversationId={conv.id} phone={conv.phone} name={conv.name} say={say} />
+      <div className="line"><h2>Lead details</h2><button className="iconbtn" aria-label="Close lead details" onClick={onClose}><Icon name="x"/></button></div>
+      <div className="profile">
+        <ContactAvatar conv={conv} size="lg"/>
+        <strong>{conv.name}</strong>
+        <span className="phone">{conv.phone || '—'}</span>
+        <Tag tag={conv.tag}/>
       </div>
-
-      {me?.user?.role === 'owner' && api.mode === 'real' && <div className="privacy-actions">
+      {conv.alert && <div className="owner-alert"><b><Icon name="bell"/> Owner alert</b>{conv.alert}</div>}
+      <dl className="facts">
+        {interest&&<><dt>Interest</dt><dd>{interest}</dd></>}
+        {place(conv.lead)&&<><dt>Location</dt><dd>{place(conv.lead)}</dd></>}
+        <dt>Source</dt><dd>{channelName(conv.channel)}</dd>
+        <dt>Owner</dt><dd>{conv.assignedName||'Business owner'}</dd>
+      </dl>
+      {conv.crmState?.stage && <div className="note"><b>CRM stage: {conv.crmState.stage.replaceAll('_',' ')}</b>{conv.crmState.assigned_to && <p>Assigned to: {conv.crmState.assigned_to}</p>}{['booked','lost','opted_out'].includes(conv.crmState.stage)&&<p>Automated replies are stopped. Reopen this lead in the CRM before resuming AI.</p>}</div>}
+      <div className="followup-card" onChange={()=>report("")}>
+        <h3><Icon name="calendar"/>Follow-up</h3>
+        <label>Due date and time<input className="input" type="datetime-local" value={dueAt} onChange={e => setDueAt(e.target.value)} /></label>
+        <label>Note<textarea className="textarea" maxLength={500} value={note} onChange={e => setNote(e.target.value)} placeholder="Add a note for the owner…" /></label>
+        {dueAt && new Date(dueAt)<new Date() && <span className="alert">Overdue</span>}
+        <div className="row"><button className="btn sun" disabled={saving} onClick={() => saveFollowup(false)}>{saving?'Saving…':'Save follow-up'}</button>
+          {conv.followupDueAt && <button className="btn sm" disabled={saving} onClick={() => saveFollowup(true)}>Mark done</button>}</div>
+        {feedback&&<span role="status">{feedback}</span>}
+      </div>
+      {me?.user?.role === 'owner' && api.mode === 'real' && <details className="customer-data"><summary>Manage customer data</summary>
         <button className="btn sm" onClick={() => api.exportCustomer(conv.id).catch(e => say(e.message))}>Export customer data</button>
         <button className="btn sm danger" onClick={async () => {
           if (!await confirmAction(`Delete ${conv.name}'s LeadSathi records across chats with the same phone number? This cannot be undone.`)) return;
           try { await api.deleteCustomer(conv.id); say('Customer data deleted'); onDeleted(); }
           catch (e) { say(e.message); }
         }}>Delete customer data</button>
-      </div>}
+      </details>}
 
-      {conv.crmState?.stage && <div className="note"><b>CRM stage: {conv.crmState.stage.replaceAll('_',' ')}</b>{conv.crmState.assigned_to && <p>Assigned to: {conv.crmState.assigned_to}</p>}{['booked','lost','opted_out'].includes(conv.crmState.stage)&&<p>Automated replies are stopped. Reopen this lead in the CRM before resuming AI.</p>}</div>}
-      <div className="followup-card">
-        <b>Human follow-up</b>
-        <span className="muted">Owner: {conv.assignedName || 'Business owner'}</span>
-        <label>Due date and time<input className="input" type="datetime-local" value={dueAt} onChange={e => setDueAt(e.target.value)} /></label>
-        <label>Note<input className="input" maxLength={500} value={note} onChange={e => setNote(e.target.value)} placeholder="What should the owner do?" /></label>
-        {dueAt && new Date(dueAt)<new Date() && <span className="alert">Overdue</span>}
-        <div className="row"><button className="btn sm" disabled={saving} onClick={() => saveFollowup(false)}>Save follow-up</button>
-          {conv.followupDueAt && <button className="btn sm" disabled={saving} onClick={() => saveFollowup(true)}>Mark done</button>}</div>
-      </div>
+
+      <details className="activity-details"><summary>Lead activity and actions</summary>
+      <CallButton conversationId={conv.id} phone={conv.phone} name={conv.name} say={say}/>
       {conv.lead?.notes && <div className="summary"><b>Notes</b><div>{conv.lead.notes}</div></div>}
-      {conv.alert && <div className="alert"><Icon name="alert" /><div><b>Owner alert</b>{conv.alert}</div></div>}
 
       <div><div className="eyebrow" style={{ marginBottom: 8 }}>AI summary</div><div className="summary">{conv.summary || 'The AI will write a summary as the chat goes on.'}</div></div>
 
@@ -288,8 +376,14 @@ function LeadPanel({ conv, fields: FIELDS, me, onClose, onDeleted, onSaved, say 
       </dl>
 
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-        <button className="btn ink" style={{ flex: 1 }} onClick={() => api.update(conv.id, { ai: !conv.ai })}>{conv.ai ? 'Take over chat' : 'Hand back to AI'}</button>
-        <button className="btn" style={{ flex: 1 }} onClick={() => { api.update(conv.id, { tag: conv.tag === 'hot' ? 'warm' : 'hot' }); say(conv.tag === 'hot' ? 'Marked warm' : 'Marked hot'); }}>{conv.tag === 'hot' ? 'Mark warm' : 'Mark hot'}</button>
+        <button className="btn ink" style={{ flex: 1 }} onClick={() => api.update(conv.id, { ai: !conv.ai }).then(onSaved).catch(e=>say(e.message))}>{conv.ai ? 'Take over chat' : 'Hand back to AI'}</button>
+        <button className="btn" style={{ flex: 1 }} onClick={async () => {
+          try {
+            await api.update(conv.id, { tag: conv.tag === 'hot' ? 'warm' : 'hot' });
+            onSaved();
+            say(conv.tag === 'hot' ? 'Marked warm' : 'Marked hot');
+          }catch(error){say(error.message)}
+        }}>{conv.tag === 'hot' ? 'Mark warm' : 'Mark hot'}</button>
       </div>
       <CallHistory conversationId={conv.id} say={say} />
 
@@ -303,6 +397,7 @@ function LeadPanel({ conv, fields: FIELDS, me, onClose, onDeleted, onSaved, say 
           <div className="tl"><i className={conv.tag === 'hot' ? 's' : ''} /><span>Tag: {conv.tag === 'cold' ? 'Junk' : conv.tag}</span></div>
         </div>
       </div>
+      </details>
     </dialog>
   );
 }

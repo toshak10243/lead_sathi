@@ -1,0 +1,136 @@
+.shell.compact.inbox-shell{height:var(--chat-height,100dvh);grid-template-columns:76px minmax(0,1fr);overflow:hidden}
+.inbox-shell .content{overflow:hidden}
+.inbox-shell>.rail{padding:18px 12px;gap:30px;align-items:center}
+.inbox-shell>.rail .agentcard{display:none}
+.inbox-shell>.rail .navbtn{width:43px;height:43px;border-radius:8px;margin:0 auto 6px}
+.inbox-shell>.rail .navbtn svg{width:20px;height:20px}
+.inbox-shell>.rail .railfoot{width:100%}
+.inbox-shell .topbar{padding-inline:20px;height:62px}
+.inbox-shell .topbar svg{width:18px;height:18px}
+.inbox-shell .mobile-menu{display:grid;place-items:center}
+.inbox-shell .crumb strong{font-size:20px;vertical-align:middle}
+.workspace-info{font-size:13px;color:var(--ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:35%}
+.inbox{display:grid;grid-template-columns:clamp(285px,23vw,380px) minmax(0,1fr);min-height:0;font-family:Inter,"Segoe UI","Noto Sans Devanagari",Arial,sans-serif}
+@media(min-width:1151px){
+ .inbox.lead-open{grid-template-columns:clamp(285px,23vw,380px) minmax(0,1fr) clamp(278px,21vw,350px)}
+}
+.inbox :is(.convs,.msgs,.ilead,.quick){scrollbar-width:thin;scrollbar-color:var(--line-2) transparent;overscroll-behavior:contain}
+.inbox .ilist-h{padding:20px 16px 0;gap:12px}
+.ilist-h h1{font-size:21px;letter-spacing:-.5px;margin:0 0 4px}
+.ilist-h small{font-size:13px;color:var(--ink-2);margin-left:4px}
+.inbox .search{width:100%;padding-inline:8px;gap:6px;border-radius:7px;min-height:39px;font-size:13px;background:var(--paper)}
+.inbox .search input{font-size:13px;min-width:0}
+.ilist-h .tools,.inbox .line,.chat-tabs{display:flex;align-items:center;justify-content:space-between;gap:6px}
+.inbox .ilist-h select{min-height:32px;padding:5px 9px;font-size:13px;max-width:55%}
+.chat-tabs button,.unread-filter{background:none;border:none;padding:6px 4px;font-weight:600;color:var(--ink-2)}
+.unread-filter{font-size:13px}
+.chat-tabs button{border-bottom:2px solid transparent;padding-bottom:10px}
+.inbox :is(.chat-tabs button,.unread-filter):is(:hover,[aria-pressed=true]){color:var(--primary)}
+.chat-tabs button[aria-pressed=true]{border-bottom-color:var(--primary)}
+.inbox .conv{grid-template-columns:auto minmax(0,1fr);padding:16px 15px;align-items:start}
+.contact-avatar{flex:none}
+.contact-avatar .av{width:39px;height:39px;color:var(--tint);background:color-mix(in srgb,var(--tint) 15%,transparent);font-size:14px}
+.contact-avatar .chdot{width:18px;height:18px}
+.contact-avatar .chdot svg{width:11px;height:11px}
+.inbox .tag.new{color:var(--info);background:color-mix(in srgb,var(--info) 13%,transparent)}
+.preview{min-width:0;display:grid;gap:5px;grid-template-columns:minmax(0,1fr);color:var(--ink-2);font-size:12px}
+.preview :where(b,.p,.line>span:first-child){white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:inherit}
+.preview .line b{font-size:14px;font-weight:600;color:var(--ink)}
+.preview time{margin-left:auto;white-space:nowrap}
+.preview i{width:8px;height:8px;border-radius:50%;background:var(--primary);flex:none}
+.inbox .ichat-h{flex-wrap:nowrap;gap:10px;padding:15px 20px;min-height:72px}
+.inbox .ichat-h .who{flex:1;min-width:0}
+.inbox .who b{font-weight:600}
+.inbox .aitoggle{flex:none;background:none;border:none;padding:0;gap:7px}
+.aitoggle .switch{width:34px;height:19px}
+.aitoggle .switch:after{width:15px;height:15px;top:2px;left:2px}
+.aitoggle .switch[aria-checked=true]:after{left:17px}
+.ichat-h :is(.btn.call-button-compact,.iconbtn){width:34px;height:34px;min-height:34px;flex:none;padding:7px;border:0;background:none}
+.ichat-h :is(.btn,.iconbtn) svg{width:18px;height:18px}
+.ichat-h .panel-toggle[aria-expanded=true]{background:var(--sun-soft);color:var(--primary)}
+.inbox .msgs{padding:24px 28px;gap:20px;background:var(--paper);overflow-x:hidden}
+.inbox .msgs>*{flex:none}
+.inbox .daysep{width:100%;display:flex;align-items:center;gap:16px;border:none;padding:0;background:none;color:var(--ink-2);font:12px var(--f-body)}
+.inbox .daysep:before,.inbox .daysep:after{content:"";height:1px;background:var(--divider);flex:1}
+.message{max-width:82%;align-self:flex-end;overflow-wrap:anywhere}
+.message.customer{align-self:flex-start}
+.message .by,.owner-alert b,.ilead h3{display:flex;align-items:center;gap:6px;font-weight:600}
+.message .by{font-size:12px;margin-bottom:6px}
+.message .by svg{width:15px;height:15px}
+.message:not(.customer) .by{justify-content:flex-end;color:var(--primary)}
+.message.owner .by{color:var(--ok)}
+.message time,.message .t{font-weight:400;font-size:12px;color:var(--ink-2)}
+.message .t{display:block;text-align:right}
+.message [role=alert]{color:var(--danger)}
+.bubble{white-space:pre-wrap;padding:12px 16px;border:1px solid var(--primary-border);border-radius:14px 3px 14px 14px;font-size:15px;line-height:1.6;background:var(--primary-subtle)}
+.bubble a{color:inherit;text-decoration:underline}
+.customer .bubble{background:var(--panel);border-color:var(--line);border-radius:3px 14px 14px 14px}
+.owner .bubble{background:var(--ok-soft);border-color:var(--ok)}
+.compose{padding:10px 20px max(14px,env(safe-area-inset-bottom));font-size:13px;color:var(--ink-2)}
+.compose .quick{gap:7px;padding-bottom:10px;scrollbar-width:none}
+.compose .quick button{padding:7px 11px;font-size:12px;background:var(--panel)}
+.compose form{padding:13px;border:1px solid var(--line);border-radius:13px;background:var(--panel)}
+.compose form:focus-within{border-color:var(--primary)}
+.compose textarea{display:block;background:none;color:var(--ink);border:0;outline:none;font:inherit;font-size:15px;min-height:44px;max-height:min(160px,20dvh);width:100%;resize:none}
+.compose .btn.sun:disabled{opacity:.9}
+.compose .btn{min-height:35px;padding:6px 14px;border-radius:7px;opacity:1}
+.inbox dialog.ilead{padding:18px;gap:16px;overflow-wrap:anywhere}
+.ilead>*{flex:none;min-width:0}
+.ilead h2,.ilead h3{font-size:16px;margin:0}
+.ilead .profile{display:flex;flex-direction:column;align-items:center;gap:7px;text-align:center}
+.profile .av.lg{width:60px;height:60px;font-size:20px}
+.profile strong{font-size:18px}
+.profile .phone{font:13px var(--f-body);color:var(--ink-2)}
+.owner-alert{padding:13px;border-radius:10px;border:1px solid var(--primary-border);background:var(--primary-subtle);font-size:13px;line-height:1.6}
+.owner-alert b{color:var(--primary);margin-bottom:5px}
+.owner-alert svg,.ilead h3 svg{width:17px;height:17px}
+.ilead .facts{font-size:13px;grid-template-columns:minmax(0,1fr) minmax(0,1.35fr);gap:11px 8px}
+.ilead .facts dd{font-weight:500}
+.ilead .facts dt{color:var(--ink-2)}
+.ilead .followup-card{padding:18px 0 0;gap:12px;border-radius:0;border:0;border-top:1px solid var(--line)}
+.ilead .followup-card :is(.btn,.input,.textarea){width:100%;min-width:0;max-width:100%;font-size:13px}
+.ilead .followup-card textarea{min-height:60px;resize:vertical}
+.ilead summary{font-weight:600;font-size:13px;cursor:pointer;padding:6px 0}
+.customer-data summary{color:var(--primary)}
+.ilead details>*+*{margin-top:12px}
+@media(max-width:1150px){
+ .shell.compact.inbox-shell{grid-template-columns:minmax(0,1fr)}
+ .inbox-shell>.rail{display:none}
+ .inbox.lead-open .ilead:modal{width:min(355px,100vw);position:fixed;inset:0;margin-left:auto}
+}
+@media(max-width:780px){
+ .inbox{grid-template-columns:minmax(0,1fr)}
+ .inbox .ichat,.inbox.chat-open .ilist,.inbox-shell .workspace-info{display:none}
+ .inbox.chat-open .ichat{display:flex}
+ .inbox-shell .topbar{padding:0 8px;height:59px}
+ .inbox .ichat-h{padding:10px 8px;gap:5px;min-height:60px}
+ .inbox .msgs{padding:18px 14px}
+ .compose{padding-inline:10px}
+ .compose textarea,.inbox .search input{font-size:16px}
+ .inbox .bubble{padding:10px 12px}
+ .inbox .message{max-width:90%}
+}
+@media(max-width:450px){
+ .ichat-h .contact-avatar{display:none}
+ .ichat-h .who b{font-size:14px}
+ .ichat-h .who span{font-size:11px}
+ .inbox .ichat-h{gap:3px}
+}
+@media(max-height:560px){
+ .inbox-shell:has(.chat-open) .topbar,.compose .quick{display:none}
+ .compose form{padding:6px}
+ .compose textarea{min-height:32px}
+ .inbox .ilist-h{padding-top:6px;gap:5px}
+}
+@media(max-width:780px){.inbox .backbtn{display:inline-flex}}
+.inbox-shell>.rail .brand{padding:0}
+.inbox .ilist-h h1{line-height:1.35}
+.inbox .profile strong{max-width:100%}
+.ilead .followup-card .textarea{height:62px}
+.ilead .customer-data summary{list-style:none}
+.ilead .activity-details .btn{white-space:normal}
+.ilead .line .iconbtn{width:34px;height:34px}
+.inbox .compose form .btn{flex-shrink:0}
+.inbox .compose textarea:focus-visible{outline:0}
+.inbox .contact-avatar .av{color:color-mix(in srgb,var(--tint) 60%,var(--ink))}
+@media(max-width:780px){.inbox-shell:has(.compose textarea:focus) :is(.topbar,.quick){display:none}}

@@ -161,6 +161,7 @@ function Bell({ notifs, onPick }) {
 }
 
 function Workspace({me,go,visibleNav,selectedRoute,nav,aiStatus,unread,positiveCount,restricted,notifs,setNotifs,say,logout,children}) {
+  const inbox=selectedRoute==='inbox';
   const [compact,collapse]=useState(false);
   const [popup,open]=useState('');
   const [dark,setDark]=useState(document.documentElement.dataset.theme==='dark');
@@ -171,16 +172,19 @@ function Workspace({me,go,visibleNav,selectedRoute,nav,aiStatus,unread,positiveC
   useEffect(()=>{
     const key=e=>{
       if (e.key==='/' && !e.ctrlKey && !e.metaKey && !e.target.closest?.('input,textarea,select,[contenteditable]') && !document.querySelector('dialog:modal')) {
-        e.preventDefault();open('Search leads');
+        e.preventDefault();
+        if(inbox){
+          window.dispatchEvent(new Event('focus-chat-search'));
+        }else open('Search leads');
       }
     };
     const sync=()=>setDark(document.documentElement.dataset.theme==='dark');
     window.addEventListener('keydown',key);
     window.addEventListener('themechange',sync);
     return ()=>{window.removeEventListener('keydown',key);window.removeEventListener('themechange',sync)};
-  },[]);
+  },[inbox]);
   const sidebar=<nav className="rail" aria-label="Main">
-    <button className="brand" title={compact?'Expand navigation':'Collapse navigation'} onClick={()=>popup?close():collapse(!compact)}>
+    <button className="brand" title={popup?'Close navigation':inbox||compact?'Expand navigation':'Collapse navigation'} onClick={()=>popup?close():inbox?open('Navigation'):collapse(!compact)}>
       <Logo/><div><b>LeadSathi</b><small>By DigiInk</small></div>
     </button>
     {['Workspace','Manage'].map((group,i)=>{
@@ -198,13 +202,13 @@ function Workspace({me,go,visibleNav,selectedRoute,nav,aiStatus,unread,positiveC
         <div><b>{me.business.name}</b><span>{[me.business.city,me.business.plan].filter(Boolean).join(' · ')}</span></div></div>
     </div>
   </nav>;
-  return <div className={'shell'+(compact?' compact':'')}>
+  return <div className={'shell'+(inbox?' compact inbox-shell':compact?' compact':'')}>
     {sidebar}
     <main className="work">
       <header className="topbar">
         <button className="iconbtn mobile-menu" aria-label="Open navigation" onClick={()=>open('Navigation')}><Icon name="menu"/></button>
         <div className="crumb"><span>{NAV.indexOf(nav)<4?'Workspace':'Manage'}　/　</span><strong>{nav.id==='positive-customers'?label(nav):nav.title}</strong></div>
-        <button className="find-lead" aria-label="Search leads" onClick={()=>open('Search leads')}><Icon name="search"/><span>Search</span><kbd>/</kbd></button>
+        {inbox?<span className="workspace-info">{api.mode==='demo'?'Demo':me.business.name} workspace</span>:<button className="find-lead" aria-label="Search leads" onClick={()=>open('Search leads')}><Icon name="search"/><span>Search</span><kbd>/</kbd></button>}
         <button className="iconbtn" aria-label="Switch theme" onClick={()=>setTheme(dark?'light':'dark')}><Icon name={dark?'sun':'moon'}/></button>
         {!restricted && <button className="iconbtn" aria-label="Alerts" onClick={()=>{
           open('Owner alerts');api.readNotifications().then(()=>setNotifs(ns=>ns.map(n=>({...n,read:true})))).catch(e=>say(e.message))
