@@ -97,7 +97,7 @@ export function ScoreRing({ value }) {
   );
 }
 
-export function Modal({ title, onClose, children, footer, steps, step }) {
+export function Modal({ title, headerActions, onClose, children, footer, steps, step }) {
   const ref = React.useRef(null);
   useEffect(() => {
     const el = ref.current;
@@ -108,7 +108,7 @@ export function Modal({ title, onClose, children, footer, steps, step }) {
   return (
     <dialog ref={ref} aria-label={title} onCancel={e=>{e.preventDefault();onClose()}} className="scrim" onMouseDown={e => e.target === e.currentTarget && onClose()}>
       <div className="modal" >
-        <div className="modal-h"><h3>{title}</h3><button className="iconbtn" onClick={onClose} aria-label="Close"><Icon name="x" /></button></div>
+        <div className="modal-h"><h3>{title}</h3>{headerActions}<button className="iconbtn" onClick={onClose} aria-label="Close"><Icon name="x" /></button></div>
         {steps ? <div className="steps">{Array.from({ length: steps }, (_, i) => <i key={i} className={i <= step ? 'done' : ''} />)}</div> : null}
         <div className="modal-b">{children}</div>
         {footer && <div className="modal-f">{footer}</div>}
