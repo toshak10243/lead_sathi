@@ -1,281 +1,275 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { api } from '../api/index.js';
-import { confirmAction, Icon, initials } from '../components/ui.jsx';
+import React,{useCallback,useEffect,useRef,useState} from 'react';
+import {api} from '../api/index.js';
+import {confirmAction,Icon,Modal,Search} from '../components/ui.jsx';
+import {csvCell} from '../lib/csv.js';
+import {roles,money,cost,joined,monthName,percent,rate,payrollAllowed,summarizeTeam,visibleMembers} from '../lib/team.js';
+import {Person,Badge,MemberForm,PaymentForm,Profile,AssignedLeads} from './TeamDrawers.jsx';
+import './teams.css';
 
-const ROLES = [
-  ['manager', 'Manager'],
-  ['sales_executive', 'Sales Executive'],
-  ['support', 'Support'],
-];
-const ROLE_LABELS = { owner: 'Owner', manager: 'Manager', sales_executive: 'Sales Executive', support: 'Support' };
-const today = () => new Date().toISOString().slice(0, 10);
-const thisMonth = () => new Date().toISOString().slice(0, 7);
-const emptyForm = () => ({
-  name: '', email: '', phone: '', role: 'sales_executive', joining_date: '',
-  monthly_salary: '', monthly_incentive: '', monthly_deductions: '',
-});
-const amount = value => Number(value || 0);
+const TABS={members:['Team Members','users'],payroll:['Payroll','wallet'],performance:['Performance','chart']};
+const HEADERS={
+  members:{role:'Role',phone:'Phone',joining_date:'Joining date',account_status:'Account status',leads_assigned:'Assigned leads'},
+  payroll:{monthly_salary:'Base salary',monthly_incentive:'Incentive',monthly_deductions:'Deductions',net:'Net monthly cost',payment_status:'Payment status'},
+  performance:{role:'Role',leads_assigned:'Assigned leads',calls_made:'Calls made',leads_converted:'Converted leads',rate:'Conversion rate'}
+};
+const blank={q:'',role:'',status:'',sort:'',desc:false,page:0};
+const pageSize=25;
+const paths={
+  wallet:'M20 7H5a2 2 0 0 1 0-4h13v4M3 5v14a2 2 0 0 0 2 2h15V7m0 5h-6v5h6',
+  chart:'M4 21v-5m6 5v-9m6 9v-6m5 6V9M3 11l6-6 6 4 6-7',
+  add:'M16 21v-2a5 5 0 0 0-5-5H6a5 5 0 0 0-5 5v2M13 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0M19 6v8m-4-4h8',
+  active:'M16 21v-2a5 5 0 0 0-5-5H6a5 5 0 0 0-5 5v2M13 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0M16 9l2 2 5-5',
+  branch:'M5 3v13a4 4 0 1 0 4 4M5 13c0-5 14 0 14-7M22 4a3 3 0 1 1-6 0 3 3 0 0 1 6 0M8 19a3 3 0 1 1-6 0 3 3 0 0 1 6 0'
+};
+function SymbolIcon({name}){
+  return paths[name]?<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d={paths[name]}/></svg>:<Icon name={name}/>;
+}
 
-export default function Teams({ me, say, go }) {
-  const canEdit = me?.user?.role === 'owner';
-  const [members, setMembers] = useState([]);
-  const canViewPayroll = canEdit || members.some(member => Object.hasOwn(member, 'monthly_salary'));
-  const [month, setMonth] = useState(thisMonth);
-  const [form, setForm] = useState(emptyForm);
-  const [editingId, setEditingId] = useState('');
-  const [drafts, setDrafts] = useState({});
-  const [invite, setInvite] = useState(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-
-  const refresh = useCallback(async () => {
-    try {
-      setMembers(await api.team(month));
-      setError('');
-    } catch (e) {
-      setError(e.message);
-    }
-  }, [month]);
-
-  useEffect(() => {
-    refresh();
-    return api.on('conversation', refresh);
-  }, [refresh]);
-
-  const active = members.filter(member => member.account_status === 'active');
-  const salaryCost = active.reduce((sum, member) =>
-    sum + amount(member.monthly_salary) + amount(member.monthly_incentive) - amount(member.monthly_deductions), 0);
-  const paidCost = active.filter(member => member.payment_status === 'paid').reduce((sum, member) =>
-    sum + amount(member.monthly_salary) + amount(member.monthly_incentive) - amount(member.monthly_deductions), 0);
-
-  const updateForm = (key, value) => setForm(current => ({ ...current, [key]: value }));
-  const submitMember = async event => {
-    event.preventDefault();
-    setBusy(true);
-    try {
-      const body = {
-        ...form,
-        joining_date: form.joining_date || undefined,
-        monthly_salary: amount(form.monthly_salary),
-        monthly_incentive: amount(form.monthly_incentive),
-        monthly_deductions: amount(form.monthly_deductions),
-      };
-      if (editingId) {
-        if (form.role === 'owner') {
-          delete body.role;
-          delete body.account_status;
-        }
-        await api.updateTeamMember(editingId, body);
-        say('Team member updated');
-      } else {
-        const member = await api.addMember(body);
-        if (member.inviteToken && api.mode === 'real') {
-          setInvite({
-            name: member.name,
-            email: member.email,
-            expires: member.invite_expires_at,
-            url: `${window.location.origin}${window.location.pathname}#invite=${member.inviteToken}`,
-          });
-        }
-        say(api.mode === 'demo' ? 'Demo team member added' : 'Invitation created. Copy the link to share it securely.');
-      }
-      setForm(emptyForm());
-      setEditingId('');
-      await refresh();
-    } catch (e) {
-      say(e.message);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const startEdit = member => {
-    setEditingId(member.id);
-    setForm({
-      name: member.name || '',
-      email: member.email || '',
-      phone: member.phone || '',
-      role: member.role,
-      joining_date: member.joining_date || '',
-      ...(member.account_status !== 'pending' ? { account_status: member.account_status } : {}),
-      monthly_salary: String(member.monthly_salary ?? 0),
-      monthly_incentive: String(member.monthly_incentive ?? 0),
-      monthly_deductions: String(member.monthly_deductions ?? 0),
-    });
-  };
-
-  const changeStatus = async member => {
-    const next = member.account_status === 'inactive' ? 'active' : 'inactive';
-    const ok = await confirmAction(`${next === 'inactive' ? 'Deactivate' : 'Reactivate'} ${member.name}?`, next === 'inactive' ? 'Deactivate' : 'Reactivate');
-    if (!ok) return;
-    try {
-      if (next === 'inactive') await api.removeMember(member.id);
-      else await api.updateTeamMember(member.id, { account_status: 'active' });
-      await refresh();
-      say(`${member.name} ${next === 'inactive' ? 'deactivated' : 'reactivated'}`);
-    } catch (e) { say(e.message); }
-  };
-
-  const createInvite = async member => {
-    try {
-      const result = await api.resendTeamInvite(member.id);
-      setInvite({
-        name: result.name,
-        email: result.email,
-        expires: result.invite_expires_at,
-        url: `${window.location.origin}${window.location.pathname}#invite=${result.inviteToken}`,
-      });
-      await refresh();
-    } catch (e) { say(e.message); }
-  };
-
-  const paymentDraft = member => drafts[member.id] || {
-    status: member.payment_status || 'pending',
-    payment_date: member.payment_date || today(),
-    payment_mode: member.payment_mode || 'bank_transfer',
-    notes: member.payment_notes || '',
-  };
-  const updatePaymentDraft = (id, key, value) => {
-    const member = members.find(item => item.id === id);
-    setDrafts(current => ({ ...current, [id]: { ...paymentDraft(member), [key]: value } }));
-  };
-  const savePayment = async member => {
-    const draft = paymentDraft(member);
-    try {
-      await api.updateSalaryPayment(member.id, {
-        month,
-        status: draft.status,
-        payment_date: draft.status === 'paid' ? draft.payment_date : null,
-        payment_mode: draft.payment_mode,
-        notes: draft.notes,
-      });
-      await refresh();
-      say(`Salary record saved for ${member.name}`);
-    } catch (e) { say(e.message); }
-  };
-
-  const copyInvite = async () => {
-    try {
-      await navigator.clipboard.writeText(invite.url);
-      say('Invitation link copied');
-    } catch (e) {
-      setError(`Could not copy the invitation link: ${e.message}`);
-    }
-  };
-
-  const exportPayroll = async () => {
-    try { await api.exportTeamPayroll(month); }
-    catch (e) { say(e.message); }
-  };
-
-  return (
-    <div className="page teams-page"><div className="pagehead"><h1>Teams</h1><span className="muted">{active.length} active · {members.length} member{members.length===1?"":"s"}</span></div>
-      {error && <div className="note error" role="alert">{error}</div>}
-
-      <div className="team-summary">
-        <section className="card team-stat"><span className="eyebrow">Total headcount</span><b>{members.length}</b><span className="muted">including owner, pending and inactive</span></section>
-        <section className="card team-stat"><span className="eyebrow">Active members</span><b>{active.length}</b><span className="muted">can sign in and work leads</span></section>
-        {canViewPayroll && <section className="card team-stat"><span className="eyebrow">Monthly salary cost</span><b>₹{salaryCost.toLocaleString('en-IN')}</b><span className="muted">{month}</span></section>}
-        {canViewPayroll && <section className="card team-stat"><span className="eyebrow">Paid this month</span><b>₹{paidCost.toLocaleString('en-IN')}</b><span className="muted">pending ₹{Math.max(0, salaryCost - paidCost).toLocaleString('en-IN')}</span></section>}
-      </div>
-
-      <section className="card team-panel">
-        <div className="card-h">
-          <div><h2>Team members</h2><p className="muted">Invite staff to log in. Invitation links expire after 7 days.</p></div>
-          <div className="team-toolbar">
-            <label className="field team-month"><span>Payroll month</span><input className="input" type="month" value={month} onChange={event => setMonth(event.target.value)} /></label>
-            {canViewPayroll && <button className="btn" onClick={exportPayroll}><Icon name="download" />Export CSV</button>}
-          </div>
-        </div>
-
-        {invite && (
-          <div className="team-invite note">
-            <div><b>Invite link for {invite.name}</b><span className="muted">{invite.email} · expires {invite.expires ? new Date(invite.expires).toLocaleDateString() : 'in 7 days'}</span></div>
-            {api.mode === 'real' ? <div className="team-invite-link"><input className="input" readOnly value={invite.url} aria-label="Invitation link" /><button className="btn" onClick={copyInvite}><Icon name="copy" />Copy link</button></div> : <span className="muted">Demo invitations are simulated.</span>}
-            <button className="iconbtn" aria-label="Dismiss invitation link" onClick={() => setInvite(null)}><Icon name="x" /></button>
-          </div>
-        )}
-
-        <div className="tablewrap">
-          <table className="team-table">
-            <thead><tr>
-              <th>Member</th><th>Role</th><th>Phone</th><th>Joined</th><th>Account</th>
-              {canViewPayroll && <><th>Salary</th><th>Incentive</th><th>Deductions</th><th>Monthly cost</th></>}
-              <th>Leads</th><th>Calls</th><th>Converted</th>{canViewPayroll && <th>Payment · {month}</th>}<th />
-            </tr></thead>
-            <tbody>{members.map(member => {
-              const payment = paymentDraft(member);
-              const cost = amount(member.monthly_salary) + amount(member.monthly_incentive) - amount(member.monthly_deductions);
-              return <tr key={member.id}>
-                <td><div className="team-person"><span className="av">{initials(member.name)}</span><span><b>{member.name}</b><small>{member.email}</small></span></div></td>
-                <td>{ROLE_LABELS[member.role] || member.role}</td>
-                <td>{member.phone || '—'}</td>
-                <td>{member.joining_date || '—'}</td>
-                <td><span className={`team-status ${member.account_status}`}>{member.account_status}</span></td>
-                {canViewPayroll && <><td>₹{amount(member.monthly_salary).toLocaleString('en-IN')}</td>
-                <td>₹{amount(member.monthly_incentive).toLocaleString('en-IN')}</td>
-                <td>₹{amount(member.monthly_deductions).toLocaleString('en-IN')}</td>
-                <td><b>₹{cost.toLocaleString('en-IN')}</b></td></>}
-                <td>{member.leads_assigned || 0}</td>
-                <td>{member.calls_made || 0}</td>
-                <td>{member.leads_converted || 0}</td>
-                {canViewPayroll && <td>
-                  {canEdit ? <div className="team-payment">
-                    <select className="select" aria-label={`Salary status for ${member.name}`} value={payment.status} onChange={e => updatePaymentDraft(member.id, 'status', e.target.value)}>
-                      <option value="pending">Pending</option><option value="paid">Paid</option>
-                    </select>
-                    {payment.status === 'paid' && <>
-                      <input className="input" aria-label={`Payment date for ${member.name}`} type="date" value={payment.payment_date} onChange={e => updatePaymentDraft(member.id, 'payment_date', e.target.value)} />
-                      <select className="select" aria-label={`Payment mode for ${member.name}`} value={payment.payment_mode} onChange={e => updatePaymentDraft(member.id, 'payment_mode', e.target.value)}>
-                        <option value="bank_transfer">Bank transfer</option><option value="upi">UPI</option><option value="cash">Cash</option><option value="cheque">Cheque</option><option value="other">Other</option>
-                      </select>
-                      <input className="input" aria-label={`Payment notes for ${member.name}`} placeholder="Notes" value={payment.notes} onChange={e => updatePaymentDraft(member.id, 'notes', e.target.value)} />
-                    </>}
-                    <button className="btn sm" onClick={() => savePayment(member)}>Save</button>
-                  </div> : <div className="team-payment-read">
-                    <b>{member.payment_status === 'paid' ? 'Paid' : 'Pending'}</b>
-                    {member.payment_date && <small>{member.payment_date} · {member.payment_mode?.replaceAll('_',' ')}</small>}
-                    {member.payment_notes && <small>{member.payment_notes}</small>}
-                  </div>}
-                </td>}
-                <td><div className="team-row-actions">
-                  {canEdit && <button className="btn sm" onClick={() => startEdit(member)}>Edit</button>}
-                  {canEdit && (member.account_status === 'pending' || (member.account_status === 'inactive' && !member.invite_accepted)) &&
-                    <button className="btn sm" onClick={() => createInvite(member)}>New invite</button>}
-                  {canEdit && member.role !== 'owner' && member.account_status === 'active' &&
-                    <button className="btn sm ghost" onClick={() => changeStatus(member)}>Deactivate</button>}
-                  {canEdit && member.account_status === 'inactive' && member.invite_accepted &&
-                    <button className="btn sm ghost" onClick={() => changeStatus(member)}>Reactivate</button>}
-                </div></td>
-              </tr>;
-            })}</tbody>
-          </table>
-        </div>
-      </section>
-
-      <section className="card team-assignment">
-        <div><h2>Lead assignment</h2><p className="muted">Manage assignments in Leads or Positive Customers. New leads rotate across active sales executives when automatic assignment is enabled.</p></div>
-        <div className="team-links"><button className="btn" onClick={() => go('leads')}>Open Leads</button><button className="btn" onClick={() => go('positive-customers')}>Positive Customers</button></div>
-      </section>
-
-      {canEdit && <section className="card team-panel">
-        <div className="card-h"><div><h2>{editingId ? 'Edit member' : 'Add a team member'}</h2><p className="muted">The invitee chooses their password after opening the one-time invitation link.</p></div></div>
-        <form className="team-form" onSubmit={submitMember}>
-          <label className="field"><span>Name</span><input className="input" required maxLength={100} value={form.name} onChange={e => updateForm('name', e.target.value)} /></label>
-          <label className="field"><span>Email</span><input className="input" required type="email" maxLength={254} value={form.email} onChange={e => updateForm('email', e.target.value)} /></label>
-          <label className="field"><span>Phone</span><input className="input" maxLength={30} value={form.phone} onChange={e => updateForm('phone', e.target.value)} /></label>
-          <label className="field"><span>Role</span><select className="select" disabled={form.role === 'owner'} value={form.role} onChange={e => updateForm('role', e.target.value)}>{form.role === 'owner' && <option value="owner">Owner</option>}{ROLES.map(([value,label]) => <option key={value} value={value}>{label}</option>)}</select></label>
-          <label className="field"><span>Joining date</span><input className="input" type="date" value={form.joining_date} onChange={e => updateForm('joining_date', e.target.value)} /></label>
-          {editingId && form.account_status && <label className="field"><span>Status</span><select className="select" value={form.account_status} onChange={e => updateForm('account_status', e.target.value)}><option value="active">Active</option><option value="inactive">Inactive</option></select></label>}
-          <label className="field"><span>Monthly salary (₹)</span><input className="input" type="number" min="0" step="0.01" value={form.monthly_salary} onChange={e => updateForm('monthly_salary', e.target.value)} /></label>
-          <label className="field"><span>Monthly incentive / commission (₹)</span><input className="input" type="number" min="0" step="0.01" value={form.monthly_incentive} onChange={e => updateForm('monthly_incentive', e.target.value)} /></label>
-          <label className="field"><span>Monthly deductions (₹)</span><input className="input" type="number" min="0" step="0.01" value={form.monthly_deductions} onChange={e => updateForm('monthly_deductions', e.target.value)} /></label>
-          <div className="team-form-actions">
-            <button className="btn ink" disabled={busy}>{busy ? 'Saving…' : editingId ? 'Save changes' : 'Create invite'}</button>
-            {editingId && <button type="button" className="btn ghost" onClick={() => { setEditingId(''); setForm(emptyForm()); }}>Cancel</button>}
-          </div>
-        </form>
-      </section>}
-    </div>
+function TeamMetrics({stats:s,month,payroll}){
+  const cards=[
+    ['users','primary','Total members',s.total,'Owner, active, pending and inactive'],
+    ['active','success','Active members',s.active,'Members with active accounts']
+  ];
+  if(payroll)cards.push(
+    ['wallet','info','Monthly payroll',money(s.net),monthName(month)],
+    ['checkCircle','teal','Paid this month',money(s.paid),money(s.pending)+' pending']
   );
+  return <div className={'tm-metrics'+(!payroll?' tm-pair':'')}>
+    {cards.map(([icon,color,title,value,detail])=><section key={icon} className="card">
+      <div><span style={{'--accent':'var(--'+color+')'}}><SymbolIcon name={icon}/></span>{title}</div>
+      <strong>{value}</strong><small>{detail}</small>
+      {icon==='checkCircle'&&s.net>0&&<progress aria-label="Payroll completion" value={s.paid} max={s.net}/>}
+    </section>)}
+  </div>;
+}
+
+function Summary({tab,stats:s}){
+  const pairs=tab==='payroll'?
+    [['Base salary',money(s.monthly_salary)],['Total incentives',money(s.monthly_incentive)],['Total deductions',money(s.monthly_deductions)],['Net payroll',money(s.net)],['Pending payments',money(s.pending)]]:
+    [['Assigned leads',s.leads_assigned],['Calls made',s.calls_made],['Converted leads',s.leads_converted],['Conversion rate',percent(s)]];
+  return <div className="tm-summary">{pairs.map(([title,value])=><div key={title}><small>{title}</small><b>{value}</b></div>)}</div>;
+}
+
+function download(rows,tab){
+  const fields={name:'Name',email:'Email',...HEADERS[tab]};
+  const values=rows.map(m=>Object.keys(fields).map(k=>k==='role'?roles[m.role]:k==='rate'?percent(m):m[k]));
+  const body=[Object.values(fields),...values].map(row=>row.map(csvCell).join(',')).join('\r\n');
+  const href=URL.createObjectURL(new Blob(['\uFEFF'+body],{type:'text/csv;charset=utf-8'}));
+  Object.assign(document.createElement('a'),{href,download:'team-'+tab+'.csv'}).click();
+  setTimeout(()=>URL.revokeObjectURL(href),2000);
+}
+
+function ActionMenu({member,children}){
+  const ref=useRef(null);
+  const [position,place]=useState(null);
+  useEffect(()=>{
+    if(!position)return;
+    const outside=e=>{if(!ref.current.contains(e.target))place(null)};
+    const key=e=>{if(e.key==='Escape'){place(null);ref.current.firstChild.focus()}};
+    const dismiss=()=>place(null);
+    document.addEventListener('pointerdown',outside);
+    document.addEventListener('keydown',key);
+    window.addEventListener('resize',dismiss);
+    document.addEventListener('scroll',outside,true);
+    return ()=>{
+      document.removeEventListener('pointerdown',outside);
+      document.removeEventListener('keydown',key);
+      window.removeEventListener('resize',dismiss);
+      document.removeEventListener('scroll',outside,true);
+    };
+  },[position]);
+  return <div ref={ref} className="tm-menu" onBlur={e=>{if(!e.currentTarget.contains(e.relatedTarget))place(null)}}>
+    <button className="iconbtn" aria-expanded={!!position} aria-label={'Actions for '+member.name} title="Member actions" onClick={e=>{
+      const rect=e.currentTarget.getBoundingClientRect();
+      place(position?null:{right:Math.max(8,innerWidth-rect.right),...(rect.bottom+255>innerHeight?{bottom:innerHeight-rect.top+4}:{top:rect.bottom+4})});
+    }}>•••</button>
+    {position&&<div style={position} onClick={()=>place(null)}>{children}</div>}
+  </div>;
+}
+
+function TeamTable({tab,rows,filter,change,open,actions}){
+  const fields={name:'Team member',...HEADERS[tab]};
+  const cell=(m,k)=>{
+    switch(k){
+      case 'name':return <button className="tm-name" onClick={()=>open('profile',m)}><Person member={m}/></button>;
+      case 'role':case 'account_status':case 'payment_status':return <Badge value={m[k]}/>;
+      case 'joining_date':return joined(m.joining_date);
+      case 'phone':return m.phone||'—';
+      case 'net':return <b>{money(cost(m))}</b>;
+      case 'rate':return <span className="tm-rate">{rate(m)!=null&&<progress aria-label="Conversion rate" value={rate(m)} max="100"/>}{percent(m)}</span>;
+      default:return tab==='payroll'?money(m[k]):m[k]||0;
+    }
+  };
+  const sort=k=>change({sort:k,desc:filter.sort===k&&!filter.desc});
+  return <table className={'tm-table tm-'+tab}>
+    <thead><tr>{Object.entries(fields).map(([key,label])=>
+      <th key={key} scope="col" aria-sort={filter.sort===key?filter.desc?'descending':'ascending':'none'}>
+        <button title={'Sort by '+label} onClick={()=>sort(key)}>{label}{filter.sort===key?(filter.desc?' ↓':' ↑'):''}</button>
+      </th>)}<th>Actions</th></tr></thead>
+    <tbody>{rows.map(m=><tr key={m.id}>
+      {Object.entries(fields).map(([key,label])=><td key={key} data-label={label}>{cell(m,key)}</td>)}
+      <td><ActionMenu member={m}>{actions(m,false)}</ActionMenu></td>
+    </tr>)}</tbody>
+  </table>;
+}
+
+function Empty({title,description,children}){
+  return <div className="tm-empty"><h3>{title}</h3>{description&&<p>{description}</p>}{children}</div>;
+}
+
+export default function Teams({me,say,go}){
+  const owner=me.user.role==='owner';
+  const [members,setMembers]=useState(null);
+  const [month,setMonth]=useState(()=>new Date().toISOString().slice(0,7));
+  const [current,switchTo]=useState('members');
+  const [filters,setFilters]=useState({});
+  const [error,fail]=useState('');
+  const [panel,setPanel]=useState(null);
+  const [busy,setBusy]=useState(false);
+  const [invite,setInvite]=useState(null);
+  const request=useRef(0);
+  const refresh=useCallback(async()=>{
+    const token=++request.current;
+    try{
+      const rows=await api.team(month);
+      if(token===request.current){setMembers(rows);fail('')}
+    }catch(e){if(token===request.current){setMembers(null);fail(e.message)}}
+  },[month]);
+  useEffect(()=>{
+    refresh();
+    const off=api.on('conversation',refresh);
+    return ()=>{request.current++;off()};
+  },[refresh]);
+  const payroll=payrollAllowed(me.user.role,members||[]);
+  const tab=current==='payroll'&&!payroll?'members':current;
+  const filter=filters[tab]||blank;
+  const change=patch=>setFilters(prev=>({...prev,[tab]:{...(prev[tab]||blank),page:0,...patch}}));
+  const open=(kind,m)=>setPanel({kind,id:m?.id});
+  const close=()=>setPanel(null);
+  const complete=(message,result)=>{
+    close();say(message);
+    if(result?.inviteToken&&api.mode==='real'){
+      setInvite({...result,url:location.origin+location.pathname+'#invite='+result.inviteToken});
+    }
+    refresh();
+  };
+  const account=async(m,action)=>{
+    if(busy)return;
+    setBusy(true);
+    try{
+      if(action==='invite'){
+        const result=await api.resendTeamInvite(m.id);
+        complete('New invitation created',result);
+      }else{
+        const word=action==='inactive'?'Deactivate':'Reactivate';
+        if(!await confirmAction(word+' '+m.name+'?',word))return;
+        if(action==='inactive')await api.removeMember(m.id);
+        else await api.updateTeamMember(m.id,{account_status:'active'});
+        complete(m.name+' '+word.toLowerCase()+'d');
+      }
+    }catch(e){close();say(e.message)}
+    finally{setBusy(false)}
+  };
+
+  if(!members)return <div className="page tm-page"><h1>Teams</h1>{error?
+    <div role="alert">{error} <button className="btn" onClick={()=>{fail('');refresh()}}>Retry</button></div>:
+    <div className="tm-loading" role="status" aria-label="Loading team"><i/><i/><i/><i/></div>}</div>;
+  const selected=members.find(m=>m.id===panel?.id);
+  const stats=summarizeTeam(members,payroll);
+  const filtered=visibleMembers(members,filter);
+  const pages=Math.ceil(filtered.length/pageSize);
+  const page=Math.max(0,Math.min(filter.page,pages-1));
+  const canReset=!!(filter.q||filter.role||filter.status||filter.sort);
+  const inviteButton=owner&&<button className="btn sun" onClick={()=>open('invite')}><SymbolIcon name="add"/>Invite member</button>;
+  const actions=(m,profile)=><>
+    {!profile&&<button className="btn" onClick={()=>open('profile',m)}>View profile</button>}
+    {owner&&<button className="btn" onClick={()=>open('edit',m)}>Edit member</button>}
+    <button className="btn" onClick={()=>open('leads',m)}>View assigned leads</button>
+    {owner&&payroll&&(tab==='payroll'||profile)&&<button className="btn" onClick={()=>open('payment',m)}>Update payment</button>}
+    {owner&&m.role!=='owner'&&<>
+      {(m.account_status==='pending'||(m.account_status==='inactive'&&!m.invite_accepted))&&<button className="btn" disabled={busy} onClick={()=>account(m,'invite')}>New invitation link</button>}
+      {m.account_status==='active'&&<button className="btn danger" disabled={busy} onClick={()=>account(m,'inactive')}>Deactivate</button>}
+      {m.account_status==='inactive'&&m.invite_accepted&&<button className="btn" disabled={busy} onClick={()=>account(m,'active')}>Reactivate</button>}
+    </>}
+  </>;
+  const selectors=<>
+    <select className="select" aria-label="Filter by role" value={filter.role} onChange={e=>change({role:e.target.value})}>
+      <option value="">All roles</option>{Object.entries(roles).map(([k,v])=><option key={k} value={k}>{v}</option>)}
+    </select>
+    <select className="select" aria-label="Filter by account status" value={filter.status} onChange={e=>change({status:e.target.value})}>
+      <option value="">All accounts</option><option value="active">Active</option><option value="pending">Pending</option><option value="inactive">Inactive</option>
+    </select>
+  </>;
+  const clear=<button className="link-btn" onClick={()=>change(blank)}>Clear filters</button>;
+  const auto=me.business.settings?.teams?.auto_assign;
+  const noPayroll=tab==='payroll'&&!members.some(m=>Number(m.monthly_salary)||Number(m.monthly_incentive)||Number(m.monthly_deductions)||m.payment_status==='paid'||m.payment_notes);
+  const noPerformance=tab==='performance'&&!stats.leads_assigned&&!stats.calls_made&&!stats.leads_converted;
+  const dialog={close,complete,member:selected,month};
+  return <div className={'page tm-page '+(panel?.kind==='payment'?'tm-centered':'')}>
+    <div className="pagehead">
+      <div><h1>Teams</h1><p>{payroll?'Manage your team, roles, payroll and sales performance.':'View your team, roles and sales performance.'}</p></div>
+      <div className="tools">
+        <button className="btn" title="Export member directory" disabled={tab==='members'?!filtered.length:!members.length} onClick={()=>download(tab==='members'?filtered:members,'members')}><Icon name="download"/>Export CSV</button>
+        {inviteButton}
+      </div>
+    </div>
+    <TeamMetrics stats={stats} month={month} payroll={payroll}/>
+    {owner&&invite&&<div className="card tm-link">
+      <div><b>Invite link for {invite.name}</b><small>{invite.email} · Expires {new Date(invite.invite_expires_at).toLocaleString()}</small></div>
+      <input className="input" readOnly aria-label="Invitation link" value={invite.url} onFocus={e=>e.target.select()}/>
+      <button className="btn" onClick={async()=>{try{await navigator.clipboard.writeText(invite.url);say('Invitation link copied')}catch{say('Select the link and copy it manually')}}}><Icon name="copy"/>Copy link</button>
+      <button className="iconbtn" aria-label="Dismiss invitation link" onClick={()=>setInvite(null)}><Icon name="x"/></button>
+    </div>}
+    <section className="card tm-manager">
+      <div className="tm-tabs" role="group" aria-label="Team views">
+        {Object.entries(TABS).filter(([id])=>id!=='payroll'||payroll).map(([id,[label,icon]])=>
+          <button key={id} aria-pressed={tab===id} onClick={()=>switchTo(id)}><SymbolIcon name={icon}/>{label}{id==='members'&&<span>{members.length}</span>}</button>)}
+      </div>
+      {tab!=='members'&&<>
+        <div className="tm-subhead">
+          {tab==='payroll'?<>
+            <div><h2>Payroll management</h2><p>Manage salaries, incentives, deductions and payments. Totals cover active members.</p></div>
+            <input className="input" type="month" aria-label="Payroll month" value={month} onChange={e=>{if(e.target.value&&e.target.value!==month){setMembers(null);setMonth(e.target.value)}}}/>
+            {api.mode==='real'&&<button className="btn" onClick={()=>api.exportTeamPayroll(month).catch(e=>say(e.message))}><Icon name="download"/>Export payroll CSV</button>}
+          </>:<>
+            <div><h2>Sales performance</h2><p>All time · Conversions count assigned leads marked booked or converted in CRM.</p></div>
+            <button className="btn" disabled={!filtered.length} onClick={()=>download(filtered,'performance')}><Icon name="download"/>Export performance CSV</button>
+          </>}
+        </div>
+        <Summary tab={tab} stats={stats}/>
+      </>}
+      <div className="tm-toolbar">
+        <Search value={filter.q} onChange={q=>change({q})} placeholder="Search name, email or phone"/>
+        <div className="tm-desktop">{selectors}</div>
+        <button className="btn tm-mobile" onClick={()=>open('filters')}>Filters</button>
+        {canReset&&clear}
+      </div>
+      {filtered.length?<TeamTable {...{tab,filter,change,actions,open}} rows={filtered.slice(page*pageSize,(page+1)*pageSize)}/>:
+        <Empty title="No matching team members">{clear}</Empty>}
+      {filtered.length>0&&tab==='members'&&members.length===1&&members[0].role==='owner'&&
+        <Empty title="Grow your team" description="Invite your first team member to manage leads, handle conversations and track sales performance.">{inviteButton}</Empty>}
+      {filtered.length>0&&noPayroll&&<Empty title="No payroll records for this month" description="Payroll details will appear when compensation information is available."/>}
+      {filtered.length>0&&noPerformance&&<Empty title="No performance data yet" description="Team performance will appear as members start working on assigned leads."/>}
+      {pages>1&&<div className="tm-footer">
+        Page {page+1} of {pages}
+        <button className="btn sm" disabled={!page} onClick={()=>change({page:page-1})}>Previous</button>
+        <button className="btn sm" disabled={page+1===pages} onClick={()=>change({page:page+1})}>Next</button>
+      </div>}
+    </section>
+    {tab==='members'&&<section className="card tm-assign">
+      <SymbolIcon name="branch"/><div><h2>Lead assignment</h2>
+      <p>When enabled, new leads rotate across active Sales Executives. {typeof auto==='boolean'&&<b>Automatic assignment is {auto?'on':'off'}.</b>}</p>
+      {owner&&<button className="link-btn" onClick={()=>go('settings',null,'teams')}>Assignment settings</button>}</div>
+      <div className="tools"><button className="btn" onClick={()=>go('leads')}>Open Leads</button><button className="btn" onClick={()=>go('positive-customers')}>Positive Customers</button></div>
+    </section>}
+    {panel?.kind==='filters'&&<Modal title="Team filters" onClose={close} footer={<>{clear}<button className="btn sun" onClick={close}>Show results</button></>}>
+      <div className="tm-form">{selectors}<label>Sort by<select className="select" value={filter.sort} onChange={e=>change({sort:e.target.value})}>
+        <option value="">Default</option><option value="name">Name</option>{Object.entries(HEADERS[tab]).map(([key,label])=><option key={key} value={key}>{label}</option>)}
+      </select></label><label><input type="checkbox" checked={filter.desc} onChange={e=>change({desc:e.target.checked})}/> Descending</label></div>
+    </Modal>}
+    {owner&&(panel?.kind==='invite'||(selected&&panel?.kind==='edit'))&&<MemberForm {...dialog}/>}
+    {selected&&panel.kind==='profile'&&<Profile {...dialog} payroll={payroll} actions={actions(selected,true)}/>}
+    {selected&&panel.kind==='leads'&&<AssignedLeads {...dialog} go={go}/>}
+    {owner&&selected&&panel.kind==='payment'&&<PaymentForm {...dialog}/>}
+  </div>;
 }
