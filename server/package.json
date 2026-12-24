@@ -8,6 +8,7 @@
     "test": "node --test tests/*.test.js",
     "dev": "node --watch src/index.js",
     "start": "node src/index.js",
+    "check:launch": "node scripts/check-launch.js",
     "db:init": "node db/init.js",
     "db:migrate": "node db/init.js",
     "db:backup": "node db/backup.js",

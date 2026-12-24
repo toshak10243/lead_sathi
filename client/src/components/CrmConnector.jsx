@@ -1,19 +1,29 @@
 import React,{useEffect,useState} from 'react';
 import {api} from '../api/index.js';
 
+import {Empty,Loading} from '../components/ui.jsx';
+
 export default function CrmConnector({owner,say,children}) {
   const [data,setData]=useState(null),[form,setForm]=useState(null),[rows,setRows]=useState([]);
   const [credential,setCredential]=useState(''),[clear,setClear]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState('');
   const [saved,setSaved]=useState(''),[preview,setPreview]=useState(null),[callback,setCallback]=useState(null),[catalog,setCatalog]=useState([]),[events,setEvents]=useState([]);
   const initialize=d=>{setData(d);setForm(d.config);setRows(Object.entries(d.config.field_mapping).map(([source,target])=>({source,target})));setSaved(JSON.stringify(d.config));};
+  const [attempt,retry]=useState(0);
+  const [updatesError,setUpdatesError]=useState('');
+  const loadUpdates=async()=>{
+    try{
+      const [items,activity]=await Promise.all([api.crmCatalog(),api.crmEvents()]);
+      setCatalog(items);setEvents(activity);setUpdatesError('');
+    }catch(e){setUpdatesError(e.message)}
+  };
   useEffect(()=>{
     if(api.mode!=='real'||!owner) return;
     api.crmConnection().then(initialize).catch(e=>setError(e.message));
-    api.crmCatalog().then(setCatalog).catch(()=>{});api.crmEvents().then(setEvents).catch(()=>{});
-  },[owner]);
+    loadUpdates();
+  },[owner,attempt]);
   if(api.mode!=='real') return <p className="note">CRM connectors are configured in the live app. The demo does not send data.</p>;
   if(!owner) return <p className="note">Only the business owner can configure CRM connections.</p>;
-  if(!form) return <p role="status">{error||'Loading CRM connection…'}</p>;
+  if(!form) return error ? <Empty retry={()=>{setError('');retry(n=>n+1)}}>{error}</Empty> : <Loading label="Loading CRM connection…"/>;
   const current={...form,field_mapping:Object.fromEntries(rows.filter(r=>r.source&&r.target).map(r=>[r.source,r.target.trim()]))};
   const dirty=JSON.stringify(current)!==saved || !!credential || clear;
   const change=(key,value)=>{setForm(f=>({...f,[key]:value}));setPreview(null);};
@@ -79,9 +89,9 @@ export default function CrmConnector({owner,say,children}) {
     <button className="btn" disabled={busy||dirty||data.version===0} onClick={()=>run(async()=>{setCallback(await api.rotateCrmCallback());setData(d=>({...d,callback_enabled:true}));})}>{data.callback_enabled?'Rotate callback signing secret':'Create callback signing secret'}</button>
     {callback&&<div className="note"><b>Copy this signing secret now. Rotating it invalidates the previous secret.</b><code className="crm-url">{callback.secret}</code></div>}
     <details><summary>Callback format and signature</summary><p>POST JSON to the URL above. Set X-LeadSathi-Timestamp to the current Unix time in seconds and X-LeadSathi-Signature to hex HMAC-SHA256(secret, timestamp + '.' + exact JSON body). Requests expire after five minutes; event_id must be unique.</p><pre className="kbpre">{JSON.stringify({event_id:'unique-event-id',type:'lead.updated',conversation_id:'LEADSATHI-CONVERSATION-UUID',data:{stage:'booked',assigned_to:'Sales agent'}},null,2)}</pre><pre className="kbpre">{JSON.stringify({event_id:'unique-catalog-event-id',type:'catalog.upsert',items:[{id:'item-1',name:'Product or project',price:'Confirmed starting price',availability:'Confirm with team',active:true}]},null,2)}</pre></details>
-    <p className="muted">{catalog.length} catalog items shown · {events.length} recent accepted callback events. Catalog data is a last-synced snapshot, not live inventory.</p>
-    <button className="btn ghost" disabled={busy} onClick={()=>run(async()=>{const [items,activity]=await Promise.all([api.crmCatalog(),api.crmEvents()]);setCatalog(items);setEvents(activity);})}>Refresh CRM updates</button>
-    {events.length>0&&<details><summary>Recent callback activity</summary>{events.map(event=><p key={event.event_id}>{event.kind} ? {new Date(event.created_at).toLocaleString('en-IN')}</p>)}</details>}
+    {updatesError ? <p role="alert">Could not load CRM updates. {updatesError}</p> : <p className="muted">{catalog.length} catalog items shown · {events.length} recent accepted callback events. Catalog data is a last-synced snapshot, not live inventory.</p>}
+    <button className="btn ghost" disabled={busy} onClick={()=>run(loadUpdates)}>Refresh CRM updates</button>
+    {events.length>0&&<details><summary>Recent callback activity</summary>{events.map(event=><p key={event.event_id}>{event.kind} · {new Date(event.created_at).toLocaleString('en-IN')}</p>)}</details>}
     {catalog.length>0&&<details><summary>Synced catalog</summary>{catalog.map(item=><p key={item.external_id}>{item.content.name} · {item.content.price||'Price on request'} · {item.content.active?'Active':'Inactive'}</p>)}</details>}
     {React.cloneElement(children,{dirty})}
   </div>;

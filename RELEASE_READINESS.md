@@ -2,6 +2,12 @@
 
 Reviewed against the repository on 18 December 2026. `PROJECT_ANALYSIS.md` is a historical baseline; use this document and the current code for release decisions. This review does not certify a live deployment or connected provider account.
 
+## Local checks on 23 December 2026
+
+The isolated PostgreSQL suite added 10,000 conversations and 10,000 messages. It checked page 400, archived message search, phone matching, unread totals, overdue follow-ups and 12 concurrent requests across Inbox, Home and CRM. CRM tests simulated a transient failure, a terminal failure, owner retry and successful delivery. The Nivaas receiver test requires the separate Nivaas source tree.
+
+A fresh local custom-format backup restored into a disposable database. All 24 public table row counts matched, including three migration entries. The restored database was removed after verification. Production restore, encrypted off-host retention and real provider delivery remain unverified.
+
 ## CRM connector expansion
 
 The follow-up release adds a common connector registry, direct HubSpot contact adapter, custom JSON API adapter, Nivaas-compatible and generic automation webhooks, field mapping/preview, encrypted authentication, duplicate rules, read-only tests and optional signed return callbacks. Closed/opted-out CRM stages stop automation; signed catalog pushes supply snapshot knowledge. Setup and precise capability limits are in [CRM_CONNECTORS.md](CRM_CONNECTORS.md). Zoho and Google Sheets use automation workflows; they are not native OAuth integrations.
@@ -25,7 +31,7 @@ The connector layer is present in the current code. Run `npm run db:migrate` aga
 - Patched the adjacent local Nivaas receiver to correct placeholder/same-source names and create one future visit scheduled pending confirmation. Assignment occurs before visit creation. Existing confirmed/scheduled visits are preserved. A portable patch is in integrations/nivaas-bridge.patch.
 - Added mapped CSV lead import/export, Positive Customers, a media catalog with stock and sharing rules, team invitations/role checks/payroll, and call logging with optional Twilio owner-first calling. These paths have local tests; real provider behavior still needs acceptance testing.
 - Current channel/connector writes encrypt tokens or credentials at rest. The public widget and webhook routes have rate limiting. Production still requires HTTPS and stable encryption keys.
-- Added GitHub CI for migrations, server/client tests, build, and a PostgreSQL backup/restore drill. A terminal-job alert worker checks inbound, intent, CRM and in-memory AI failures every minute when `ALERT_WEBHOOK_URL` is configured.
+- Added GitHub CI for migrations, server/client tests, build, and a PostgreSQL backup/restore drill. A terminal-job alert worker checks inbound, intent, CRM and in-memory AI failures every minute and logs local failures when no webhook is configured.
 - Added owner-only customer JSON export/deletion and configurable customer, audit and failed-webhook retention. Access scope and remaining external-data limits are in [PRIVACY_CONTROLS.md](PRIVACY_CONTROLS.md).
 - Added channel token health checks, expiry and permission failure status, recent failed message reasons, and owner replay for tenant-scoped failed inbound jobs. See [CHANNEL_OPERATIONS.md](CHANNEL_OPERATIONS.md).
 - Added round-robin assignment for new inbound and CSV leads, human follow-up ownership with overdue dashboard reminders, and conversion reporting by channel/campaign. See [LEAD_WORKFLOW.md](LEAD_WORKFLOW.md).
@@ -58,7 +64,7 @@ The checks above did not deploy or modify a live site. They do not establish whe
 - Lead-form -> subsequent WhatsApp messages still use separate channel conversations. They need explicit identity/context linking before marketing seamless cross-channel handoff.
 - Media storage quotas are enforced. Conversation/AI usage quotas, billing, self-serve subscriptions and a multi-client operator console remain future work. Password reset and email verification are implemented, but require a configured sender and a real delivery check. A manually invoiced, supported pilot still needs agreed limits and support ownership.
 - No email alert transport or daily-summary scheduler. WhatsApp owner alerts still depend on the owner's messaging window and are not guaranteed outside it; dashboard alerts are retained.
-- Leads and Positive Customers now search, filter and page on the server with stable cursors; the API returns totals and filter counts. The Leads page can find records beyond the first 1,000. Inbox, Home and some Settings views still fetch at most 1,000 conversations and filter those in the browser; extend their data access before high-volume accounts rely on those views. Validate query latency with production-sized data before broad launch.
+- Leads and Positive Customers now search, filter and page on the server with stable cursors; the API returns totals and filter counts. The Leads page can find records beyond the first 1,000. Inbox, the Home follow-up queue and the Settings CRM lead picker now use server search, totals and numbered pages. Changes to live results can shift rows between pages. Validate query latency with production-sized data before broad launch.
 - Tenant-scoped inbound terminal failures have an owner replay control; unscoped legacy or ambiguous jobs still require server-side operator review. CRM jobs have a UI retry control. Webhook alerts require `ALERT_WEBHOOK_URL`; they repeat hourly while failures remain and alert delivery itself must be monitored by the operator.
 - SSE remains process-local: use one application instance for the pilot until shared event distribution is implemented. Durable jobs are database-backed, but this is not a load/performance certification.
 - Browser sessions now use an HttpOnly, `SameSite=Lax` cookie (`Secure` and `__Host-` in production); SSE uses the cookie without a URL token. Cross-origin browser calls need credentialed CORS and the dashboard and API on the same site. Legacy bearer tokens remain accepted for API clients until their 30-day expiry; browser code no longer stores or sends them.

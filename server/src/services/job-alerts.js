@@ -8,6 +8,16 @@ const durableJobs = [
   ['crm', 'crm_deliveries'],
 ];
 
+async function failedCounts(){
+  const counts = [];
+  for (const [kind, table] of durableJobs) {
+    const row = await one(`SELECT count(*)::int AS n FROM ${table} WHERE status='failed'`);
+    counts.push([kind, row.n]);
+  }
+  counts.push(['ai', aiQueue.getMetrics().failed]);
+  return counts;
+}
+
 export async function pollJobAlerts(send = fetch, webhookUrl = process.env.ALERT_WEBHOOK_URL) {
   if (!webhookUrl) return;
   const url = new URL(webhookUrl);
@@ -15,12 +25,7 @@ export async function pollJobAlerts(send = fetch, webhookUrl = process.env.ALERT
     (process.env.NODE_ENV === 'production' && url.protocol !== 'https:')) {
     throw new Error('ALERT_WEBHOOK_URL must use HTTPS in production.');
   }
-  const counts = [];
-  for (const [kind, table] of durableJobs) {
-    const row = await one(`SELECT count(*)::int AS n FROM ${table} WHERE status='failed'`);
-    counts.push([kind, row.n]);
-  }
-  counts.push(['ai', aiQueue.getMetrics().failed]);
+  const counts = await failedCounts();
   for (const [kind, count] of counts) {
     const state = await one('SELECT last_count,last_sent_at FROM ops_alert_state WHERE job_type=$1', [kind]);
     if (count === 0) {
@@ -43,12 +48,28 @@ export async function pollJobAlerts(send = fetch, webhookUrl = process.env.ALERT
 }
 
 export function startJobAlerts() {
-  if (!process.env.ALERT_WEBHOOK_URL) return () => {};
+  // Keep local alerts independent of webhook delivery state.
+  const localCounts=new Map();
   let running = false;
   const tick = async () => {
     if (running) return;
     running = true;
-    try { await pollJobAlerts(); }
+    try {
+      if(process.env.ALERT_WEBHOOK_URL) await pollJobAlerts();
+      else {
+        const counts=await failedCounts();
+        for(const [kind,count] of counts){
+          const last=localCounts.get(kind);
+          if(count && (last?.count!==count || Date.now()-last.time>=3600000)){
+            logger.error('Failed jobs need attention',{job_type:kind,failed_count:count});
+            localCounts.set(kind,{count,time:Date.now()});
+          }else if(!count && last){
+            logger.info('Failed jobs cleared',{job_type:kind});
+            localCounts.delete(kind);
+          }
+        }
+      }
+    }
     catch (error) { logger.error('Job alert check failed', { error: error.message }); }
     finally { running = false; }
   };

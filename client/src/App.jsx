@@ -1,6 +1,7 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import { api } from './api/index.js';
 import { Icon, Logo, Loading, Modal, Search, Empty, setTheme, initials, timeAgo } from './components/ui.jsx';
+import Platform from './pages/Platform.jsx';
 import Home from './pages/Home.jsx';
 import Inbox from './pages/Inbox.jsx';
 import PositiveCustomers from './pages/PositiveCustomers.jsx';
@@ -19,6 +20,7 @@ const NAV = [
   { id: 'channels', label: 'Channels', icon: 'plug', title: 'Channels', sub: 'WhatsApp, Instagram, Facebook, Lead forms, Website' },
   { id: 'knowledge', label: 'AI Knowledge', icon: 'brain', title: 'AI Knowledge', sub: 'The AI answers only from this' },
   { id: 'teams', label: 'Teams', icon: 'users', title: 'Teams', sub: 'Members, payroll, assignments and performance' },
+  { id: 'platform', label: 'Super Admin', icon: 'shield', title: 'Super Admin' },
   { id: 'settings', label: 'Settings', icon: 'gear', title: 'Settings', sub: 'Business, AI agent, alerts and integrations' },
 ];
 const inviteFromHash = () => {
@@ -43,10 +45,12 @@ export default function App() {
   const [loginNotice, setLoginNotice] = useState('');
   const [route, setRoute] = useState(routeFromHash());
   const [me, setMe] = useState(null);
+  const [workspaceError, setWorkspaceError] = useState('');
   const [openConv, setOpenConv] = useState(null);
   const [notifs, setNotifs] = useState([]);
   const [toast, setToast] = useState('');
   const [aiStatus, setAiStatus] = useState(api.aiStatus?.() || 'live');
+  const [failures,setFailures]=useState({});
   const [unread, setUnread] = useState(0);
   const [positiveCount, setPositiveCount] = useState(0);
 
@@ -74,26 +78,35 @@ export default function App() {
   }, []);
   useEffect(() => {
     if (!authed || inviteToken) return;
-    api.me().then(setMe).catch(e => say(e.message));
+    setWorkspaceError('');
+    api.me().then(setMe).catch(e => setWorkspaceError(e.message || 'Could not load your workspace.'));
     api.notifications().then(setNotifs).catch(e=>say(e.message));
-    const refreshUnread = () => api.conversations('all').then(cs => setUnread(cs.filter(c => c.unread).length)).catch(e=>say(e.message));
+    let sequence=0,timer;
+    const refreshUnread = async () => {
+      const id=++sequence;
+      try{
+        const counts=await api.workspaceCounts();
+        if(id===sequence){setUnread(counts.unread);setFailures(counts.failures)}
+      }catch(e){if(id===sequence)say(e.message)}
+    };
     const refreshPositiveCount = () => api.positiveCustomerCount().then(result => setPositiveCount(result.count)).catch(e => say(e.message));
     refreshUnread();
     refreshPositiveCount();
     const offs = [
       api.on('notification', n => { setNotifs(x => [n, ...x]); if (n.kind !== 'new_lead') say(n.body); }),
-      api.on('conversation', refreshUnread),
+      api.on('conversation', ()=>{clearTimeout(timer);timer=setTimeout(refreshUnread,200)}),
       api.on('positive-customer', refreshPositiveCount),
       api.on('ai-status', setAiStatus),
     ];
     const poll = setInterval(() => { refreshUnread(); refreshPositiveCount(); }, 30000);
-    return () => { clearInterval(poll); offs.forEach(f => f()); };
+    return () => { sequence++;clearTimeout(timer);clearInterval(poll); offs.forEach(f => f()); };
   }, [authed, inviteToken, say]);
 
   const role = me?.user?.role;
   const restricted = ['sales_executive','support'].includes(role);
   const visibleNav = NAV.filter(item => {
     if (restricted) return ['inbox','leads'].includes(item.id);
+    if (item.id === 'platform') return me?.superAdmin===true;
     if (item.id === 'teams') return ['owner','manager'].includes(role);
     if (item.id === 'settings') return role === 'owner';
     return true;
@@ -124,10 +137,10 @@ export default function App() {
   }} />;
   if (checkingSession) return <div className="login"><Loading label="Checking your session…"/></div>;
   if (!authed) return <Login initialNotice={loginNotice} onDone={() => { setLoginNotice(''); setAuthed(true); }} />;
-  if (!me) return <div className="login">{toast ? <Empty retry={()=>location.reload()}>{toast}</Empty> : <Loading label="Loading your workspace…"/>}</div>;
+  if (!me) return <div className="login">{workspaceError ? <Empty retry={()=>location.reload()}>{workspaceError}</Empty> : <Loading label="Loading your workspace…"/>}</div>;
   return (
-    <Workspace {...{me,go,visibleNav,selectedRoute,nav,aiStatus,unread,positiveCount,restricted,notifs,setNotifs,say}}
-      logout={async()=>{try{await api.logout();setMe(null);setNotifs([]);setOpenConv(null);setAuthed(false)}catch{say('Could not log out. Try again.')}}}>
+    <Workspace {...{me,go,visibleNav,selectedRoute,nav,aiStatus,unread,positiveCount,restricted,failures,notifs,setNotifs,say}}
+      logout={async()=>{try{await api.logout();setMe(null);setFailures({});setNotifs([]);setOpenConv(null);setAuthed(false)}catch{say('Could not log out. Try again.')}}}>
         <div className="content" key={selectedRoute}>
           {selectedRoute === 'home' && <Home me={me} go={go} say={say} />}
           {selectedRoute === 'inbox' && <Inbox key={chatRequest} me={me} openId={openConv} setOpenId={setOpenConv} say={say} />}
@@ -136,6 +149,7 @@ export default function App() {
           {selectedRoute === 'channels' && <Channels me={me} say={say} go={go} />}
           {selectedRoute === 'knowledge' && <Knowledge say={say} me={me} />}
           {selectedRoute === 'teams' && <Teams me={me} say={say} go={go} />}
+          {selectedRoute === 'platform' && <Platform say={say} setMe={setMe}/>}
           {selectedRoute === 'settings' && <Settings initialTab={settingsTab} me={me} setMe={setMe} say={say} />}
         </div>
 
@@ -154,7 +168,7 @@ function Bell({ notifs, onPick }) {
           <button key={n.id} className="hotrow" style={{ gridTemplateColumns: 'auto 1fr auto' }} onClick={() => onPick(n)}>
             <span className="chlogo" style={{ width: 32, height: 32, borderRadius: 9, background: n.kind === 'hot_lead' ? 'var(--hot)' : n.kind === 'owner_needed' ? 'var(--warm)' : 'var(--new)' }}><Icon name={icon[n.kind] || 'bell'} style={{ width: 16, height: 16 }} /></span>
             <span style={{ fontSize: 14, minWidth: 0 }}>{n.body}</span>
-            <span className="time">{timeAgo(n.created_at)}</span>
+            <span className="time">{n.created_at?timeAgo(n.created_at):"Active"}</span>
           </button>
         ))}
       </div>
@@ -162,7 +176,14 @@ function Bell({ notifs, onPick }) {
   );
 }
 
-function Workspace({me,go,visibleNav,selectedRoute,nav,aiStatus,unread,positiveCount,restricted,notifs,setNotifs,say,logout,children}) {
+function Workspace({me,go,visibleNav,selectedRoute,nav,aiStatus,unread,positiveCount,restricted,failures,notifs,setNotifs,say,logout,children}) {
+  const alerts=Object.entries(failures).filter(([,count])=>count>0).map(([kind,count])=>({
+    id:'failure-'+kind,kind,body:({
+      crm:`${count} failed CRM ${count===1?'delivery':'deliveries'} · Review integrations`,
+      inbound:`${count} failed inbound ${count===1?'message':'messages'} · Review channels`,
+      intent:`${count} failed intent ${count===1?'check':'checks'} · Contact your administrator`
+    })[kind]
+  }));
   const inbox=selectedRoute==='inbox';
   const [compact,collapse]=useState(false);
   const [popup,open]=useState('');
@@ -214,7 +235,7 @@ function Workspace({me,go,visibleNav,selectedRoute,nav,aiStatus,unread,positiveC
         <button className="iconbtn" aria-label="Switch theme" onClick={()=>setTheme(dark?'light':'dark')}><Icon name={dark?'sun':'moon'}/></button>
         {!restricted && <button className="iconbtn" aria-label="Alerts" onClick={()=>{
           open('Owner alerts');api.readNotifications().then(()=>setNotifs(ns=>ns.map(n=>({...n,read:true})))).catch(e=>say(e.message))
-        }}><Icon name="bell"/>{notifs.some(n=>!n.read)&&<i className="dot"/>}</button>}
+        }}><Icon name="bell"/>{(alerts.length>0||notifs.some(n=>!n.read))&&<i className="dot"/>}</button>}
         {api.mode==='real' && <button className="iconbtn signout" aria-label="Logout" onClick={logout}><Icon name="logout"/></button>}
         <button className="av" aria-label="Account" onClick={()=>open('Account')}>{initials(me.user.name||me.user.email)}</button>
       </header>
@@ -223,7 +244,12 @@ function Workspace({me,go,visibleNav,selectedRoute,nav,aiStatus,unread,positiveC
     {popup && <Modal title={popup} onClose={close}>
       {popup==='Navigation' && sidebar}
       {popup==='Search leads' && <LeadSearch go={navigate}/>}
-      {popup==='Owner alerts' && <Bell notifs={notifs} onPick={n=>n.conversation_id?navigate('inbox',n.conversation_id):close()}/>}
+      {popup==='Owner alerts' && <Bell notifs={[...alerts,...notifs]} onPick={n=>{
+        close();
+        if(n.kind==='crm')go('settings',null,'integrations');
+        else if(n.kind==='inbound')go('channels');
+        else if(n.conversation_id)go('inbox',n.conversation_id);
+      }}/>}
       {popup==='Account' && <><strong>{me.user.name}</strong><p>{me.user.email} · {me.user.role.replaceAll('_',' ')}</p>
         {me.user.role==='owner'&&<button className="btn" onClick={()=>navigate('settings')}>Settings</button>}
         {api.mode==='real'&&<button className="btn" onClick={logout}>Log out</button>}</>}

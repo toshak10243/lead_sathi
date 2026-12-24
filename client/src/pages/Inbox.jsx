@@ -1,7 +1,8 @@
+import {useWorkList} from './useWorkList.js';
 import React, { useEffect, useRef, useState, useCallback } from 'react';
 import { api } from '../api/index.js';
 import { leadFields } from '../lib/fields.js';
-import { confirmAction, Icon, Avatar, Tag, Switch, ScoreRing, CHANNELS, timeAgo, clock } from '../components/ui.jsx';
+import { confirmAction, Loading, Empty, Icon, Avatar, Tag, Switch, ScoreRing, CHANNELS, timeAgo, clock } from '../components/ui.jsx';
 import { CallButton, CallHistory } from '../components/CallControls.jsx';
 
 import './inbox.css';
@@ -23,7 +24,7 @@ export default function Inbox({ me, openId, setOpenId, say }) {
   const FIELDS = leadFields(me?.business);
   const [channel,setChannel]=useState('');
   const [unread,onlyUnread]=useState(false);
-  const [list, setList] = useState([]);
+
   const [filter, setFilter] = useState('all');
   const [q, setQ] = useState('');
   const [conv, setConv] = useState(null);
@@ -67,15 +68,9 @@ export default function Inbox({ me, openId, setOpenId, say }) {
       window.removeEventListener('focus-chat-search',focus);
     };
   },[setOpenId]);
-  const [listState,setListState]=useState('Loading…');
-  const sequence=useRef(0);
-  const loadList = useCallback(async()=>{
-    const id=++sequence.current;
-    try{
-      const rows=await api.conversations(filter);
-      if(id===sequence.current){setList(rows);setListState('')}
-    }catch(error){if(id===sequence.current)setListState(error.message)}
-  },[filter]);
+  const [chatError,setChatError]=useState(null);
+  const {items:list,total,unreadCount,page,pages,setPage,loading,error,refresh:loadList}=
+    useWorkList('inbox',{filter,q,channel,unread,limit:40});
   const loadConv = useCallback(async id=>{
     if(id!==selected.current)return;
     const token=++request.current;
@@ -83,15 +78,14 @@ export default function Inbox({ me, openId, setOpenId, say }) {
     try{
       const next=await api.conversation(id);
       if(token===request.current){
-        setConv(next);
-        setList(rows=>rows.map(c=>c.id===id?{...c,unread:false}:c));
+        setChatError(null);setConv(next);
+        if(api.mode==='demo'||['sales_executive','support'].includes(me.user.role))loadList();
       }
     }catch(error){
-      if(token===request.current){setConv(null);say(error.message)}
+      if(token===request.current){setConv(null);setChatError({id,message:error.message || 'Could not open this chat.'})}
     }
-  },[say]);
+  },[loadList,me.user.role]);
 
-  useEffect(() => { loadList(); }, [loadList]);
   useEffect(() => {
     const desktop=matchMedia('(min-width:781px)');
     const autoSelect=()=>{if(desktop.matches&&!openId&&list[0])setOpenId(list[0].id)};
@@ -102,8 +96,8 @@ export default function Inbox({ me, openId, setOpenId, say }) {
   useEffect(() => { loadConv(openId); }, [openId, loadConv]);
   useEffect(() => {
     const offs = [
-      api.on('conversation', e => { loadList(); if (e?.conversationId === openId) loadConv(openId); }),
-      api.on('message', e => { if (e.conversationId === openId) loadConv(openId); loadList(); }),
+      api.on('conversation', e => { if (e?.conversationId === openId) loadConv(openId); }),
+      api.on('message', e => { if (e.conversationId === openId) loadConv(openId); }),
       api.on('typing', e => { if (e.conversationId === openId) setTyping(e.on !== false); }),
     ];
     return () => offs.forEach(f => f());
@@ -119,35 +113,35 @@ export default function Inbox({ me, openId, setOpenId, say }) {
   useEffect(() => { setTyping(false); }, [openId]);
 
   const term=q.trim().toLowerCase();
-  const matches=list.filter(c=>(!channel||c.channel===channel)&&(!term||
-    [c.name,c.phone,c.lastBody,c.channel,channelName(c.channel),place(c.lead),c.summary,
-      ...(c.id===conv?.id ? conv.messages?.map(m=>m.body)||[] : [])]
-      .some(v=>v?.toLowerCase?.().includes(term)) ||
-    (/^[+\d -]+$/.test(term)&&term.match(/\d/)&&c.phone?.replace(/\D/g,'').includes(term.replace(/\D/g,'')))));
-  const shown=matches.filter(c=>!unread||c.unread);
+  const filtered = term || channel || unread || filter !== 'all';
+  const resetFilters = () => {setQ('');setChannel('');onlyUnread(false);setFilter('all')};
   const pick = id => { setOpenId(id); setChatOpen(true); };
 
   return (
     <div className={'inbox' + (chatOpen ? ' chat-open' : '') + (leadOpen ? ' lead-open' : '')} style={{ height: '100%' }} onClick={e => { if (leadOpen && e.target === e.currentTarget) setLeadOpen(false); }}>
       <aside className="ilist" aria-label="Conversations">
         <div className="ilist-h">
-          <h1>Conversations <small>{shown.length}</small></h1>
+          <h1>Conversations <small>{total}</small></h1>
           {api.mode === 'demo' && (
             <button className="btn sun" onClick={async () => { const id = await api.newAdLead(); setFilter('all'); pick(id); }}>
               <Icon name="megaphone" />Simulate a new ad lead
             </button>
           )}
-          <label className="search"><Icon name="search" /><span className="sr">Search</span><input ref={search} type="search" placeholder="Search chats or messages" value={q} onChange={e => setQ(e.target.value)} /><kbd>/</kbd></label>
+          <label className="search"><Icon name="search" /><span className="sr">Search</span><input ref={search} type="search" maxLength={120} placeholder="Search chats or messages" value={q} onChange={e => setQ(e.target.value)} /><kbd>/</kbd></label>
           <div className="tools"><select className="select" aria-label="Channel" value={channel} onChange={e=>setChannel(e.target.value)}>
-            <option value="">All channels</option>{[...new Set([...Object.keys(CHANNELS),...list.map(c=>c.channel)])].map(k=><option value={k} key={k}>{CHANNELS[k]?.label||k}</option>)}</select>
-            <button className="unread-filter" aria-pressed={unread} onClick={()=>onlyUnread(!unread)}>Unread ({matches.filter(c=>c.unread).length})</button></div>
+            <option value="">All channels</option>{[...new Set([...Object.keys(CHANNELS),"imported",channel,...list.map(c=>c.channel)])].filter(Boolean).map(k=><option value={k} key={k}>{CHANNELS[k]?.label||k}</option>)}</select>
+            <button className="unread-filter" aria-pressed={unread} onClick={()=>onlyUnread(!unread)}>Unread ({unreadCount})</button></div>
           <div className="chat-tabs" role="group" aria-label="Filter">
             {FILTERS.map(([k, l]) => <button key={k} aria-pressed={filter === k} onClick={() => setFilter(k)}>{l}</button>)}
           </div>
         </div>
+        {loading ? <Loading label="Loading conversations…"/> :
+          error ? <Empty retry={loadList}>{error}</Empty> :
+          !total && <Empty>{filtered ? <>No conversations match your filters.
+            <button className="btn sm" onClick={resetFilters}>Clear filters</button></> :
+            'No conversations yet. New customer messages will appear here.'}</Empty>}
         <div className="convs" role="listbox">
-          {shown.length === 0 && <p className="muted" style={{ padding: 20, textAlign: 'center' }}>{listState||'No chats found'} {listState&&listState!=='Loading…'&&<button className="btn sm" onClick={loadList}>Retry</button>}</p>}
-          {shown.map(c => (
+          {list.map(c => (
             <button key={c.id} className="conv" role="option" aria-selected={c.id === openId} onClick={() => pick(c.id)}>
               <ContactAvatar conv={c}/>
               <div className="preview">
@@ -158,6 +152,11 @@ export default function Inbox({ me, openId, setOpenId, say }) {
             </button>
           ))}
         </div>
+        {pages>1 && <nav className="work-pages" aria-label="Conversation pages">
+          <button className="btn sm" disabled={page===1} onClick={()=>setPage(page-1)}>Previous</button>
+          {page} / {pages}
+          <button className="btn sm" disabled={page===pages} onClick={()=>setPage(page+1)}>Next</button>
+        </nav>}
       </aside>
 
       {conv && conv.id===openId ? (
@@ -169,12 +168,17 @@ export default function Inbox({ me, openId, setOpenId, say }) {
           onLead={() => setLeadOpen(v=>!v)}
           onToggleAi={v => {
             setConv(prev => prev?.id===conv.id ? { ...prev, ai: v } : prev);
-            setList(prev => prev.map(c => c.id === conv.id ? { ...c, ai: v } : c));
+            loadList();
           }}
         />
-      ) : <section className="ichat"><button className="btn backbtn" onClick={()=>setChatOpen(false)}>Back to conversations</button></section>}
+      ) : <section className="ichat chat-placeholder">
+        <button className="btn backbtn" onClick={()=>{setChatOpen(false);setOpenId(null)}}>Back to conversations</button>
+        {!openId ? <Empty>Select a conversation to read and reply.</Empty> :
+          chatError?.id===openId ? <Empty retry={()=>{setChatError(null);loadConv(openId)}}>{chatError.message}</Empty> :
+          <Loading label="Opening conversation…"/>}
+      </section>}
       {conv && conv.id===openId && leadOpen && <LeadPanel key={'lead-'+conv.id} conv={conv} fields={FIELDS} me={me} onClose={() => setLeadOpen(false)}
-        onSaved={() => loadConv(conv.id)} onDeleted={() => { setConv(null); setOpenId(null); setList([]); setChatOpen(false); setLeadOpen(false); loadList(); }} say={say} />}
+        onSaved={() => loadConv(conv.id)} onDeleted={() => { setConv(null); setOpenId(null); setChatOpen(false); setLeadOpen(false); loadList(); }} say={say} />}
     </div>
   );
 }

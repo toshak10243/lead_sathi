@@ -1,7 +1,9 @@
+import {useWorkList} from './useWorkList.js';
 import React, { useEffect, useState } from 'react';
+import Plan from './Plan.jsx';
 import CrmConnector from '../components/CrmConnector.jsx';
 import { api } from '../api/index.js';
-import { Icon, Switch, setTheme } from '../components/ui.jsx';
+import { Icon, Switch, setTheme, Loading } from '../components/ui.jsx';
 import { withDefaults } from '../lib/settings.js';
 import { fieldsFor } from '../lib/fields.js';
 
@@ -22,12 +24,14 @@ export default function Settings({ me, setMe, say, initialTab='business' }) {
     return ()=>window.removeEventListener('themechange',sync);
   },[]);
   const [tab, setTab] = useState(initialTab);
+  useEffect(()=>setTab(initialTab),[initialTab]);
   const [biz, setBiz] = useState(null);
   const [saved, setSaved] = useState('');
   const [busy, setBusy] = useState(false);
 
   useEffect(() => { if (me) { const b = { ...me.business, settings: withDefaults(me.business.settings) }; setBiz(b); setSaved(JSON.stringify(b)); } }, [me]);
-  if (!biz) return <div className="page"><p className="muted">Loading…</p></div>;
+  const [saveError, setSaveError] = useState('');
+  if (!biz) return <div className="page"><Loading label="Loading settings…"/></div>;
 
   const s = biz.settings;
   const dirty = JSON.stringify(biz) !== saved;
@@ -42,19 +46,25 @@ export default function Settings({ me, setMe, say, initialTab='business' }) {
     }]);
   };
   const save = async () => {
+    setSaveError('');
     setBusy(true);
     try {
       const { name, city, industry, owner_name, owner_phone, owner_email, settings } = biz;
       const r = await api.saveSettings({ name, city, industry, owner_name, owner_phone, owner_email, settings });
       const next = { ...biz, ...r, settings: withDefaults(r.settings) };
       setBiz(next); setSaved(JSON.stringify(next)); setMe({ ...me, business: next }); say('Settings saved');
-    } catch (e) { say(e.message); }
+    } catch (e) { setSaveError(e.message); }
     setBusy(false);
   };
   const savable = !['plan','integrations','appearance'].includes(tab);
 
   return (
     <div className="page settings">
+      <label className="section-picker">Settings section
+        <select className="select" value={tab} onChange={e=>setTab(e.target.value)}>
+          {TABS.map(([key,label])=><option key={key} value={key}>{label}</option>)}
+        </select>
+      </label>
       <nav className="settabs" aria-label="Settings sections">
         {TABS.map(([k, l, ic]) => <button key={k} aria-current={tab === k ? 'page' : undefined} onClick={() => setTab(k)}><Icon name={ic} />{l}</button>)}
       </nav>
@@ -199,8 +209,9 @@ export default function Settings({ me, setMe, say, initialTab='business' }) {
 
         {tab === 'plan' && <Plan me={me} biz={biz} />}
 
-        {savable && <div className="savebar">
-          <span className="muted">{dirty ? 'You have unsaved changes' : 'All changes saved'}</span>
+        {(savable || dirty) && <div className="savebar">
+          {saveError && dirty ? <span role="alert" className="err">{saveError}</span> :
+            <span className="muted">{dirty ? 'You have unsaved changes' : 'All changes saved'}</span>}
           <button className="btn sun" disabled={!dirty || busy} onClick={save}>{busy ? 'Saving…' : 'Save changes'}</button>
         </div>}
       </div>
@@ -241,48 +252,32 @@ function Keywords({ value, onChange }) {
   );
 }
 
-function Plan({ me, biz }) {
-  const limit = biz.plan === 'growth' ? null : biz.plan === 'starter' ? 300 : 500;
-  const used = me?.usage?.conversations ?? 0;
-  return (
-    <section className="card">
-      <div className="card-h" style={{ flexDirection: 'column', alignItems: 'flex-start', gap: 2 }}><h3 style={{ fontSize: 18 }}>Plan & usage</h3><span className="muted" style={{ fontSize: 14 }}>This month</span></div>
-      <div className="card-b" style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
-        <div className="planhero">
-          <div><span className="eyebrow">Current plan</span><b>{biz.plan === 'pilot' ? 'Free pilot' : biz.plan[0].toUpperCase() + biz.plan.slice(1)}</b></div>
-          <div className="usage">
-            <div style={{ display: 'flex', justifyContent: 'space-between' }}><span>Conversations</span><b className="num">{used}{limit ? ` / ${limit}` : ''}</b></div>
-            {limit && <div className="fbar"><i style={{ width: `${Math.min(100, (used / limit) * 100)}%` }} /></div>}
-          </div>
-          <div className="usage"><div style={{ display: 'flex', justifyContent: 'space-between' }}><span>AI messages sent</span><b className="num">{me?.usage?.ai_messages ?? 0}</b></div></div>
-        </div>
-        <div className="plans">
-          {[['Starter', '₹7,999', '300 conversations · 1 channel'], ['Growth', '₹14,999', 'Unlimited · all channels · CRM']].map(([n, p, d]) => (
-            <div key={n} className="plancard"><b>{n}</b><span className="price">{p}<small>/month</small></span><span className="muted" style={{ fontSize: 13 }}>{d}</span></div>
-          ))}
-        </div>
-        <div className="note">Website widget key: <b className="mono">{biz.widget_key}</b></div>
-      </div>
-    </section>
-  );
-}
-
 function CrmDeliveries({ dirty, say, owner }) {
-  const [rows, setRows] = useState([]);
-  const [leads, setLeads] = useState([]);
+  const [rows, setRows] = useState(null);
+  const [historyPage,showHistoryPage]=useState(1);
+  const [failedOnly,showFailed]=useState(false);
+  const request=React.useRef(0);
+  const [query,search]=useState('');
+  const {items:leads,error:leadError,loading,page,pages,setPage,refresh:loadLeads}=useWorkList('crm',{q:query});
   const [selected, setSelected] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const refresh = async () => {
-    try { setRows(await api.deliveries()); setError(''); } catch(e) { setError(e.message); }
+    const id=++request.current;
+    try {
+      const data=await api.deliveries(historyPage,failedOnly);
+      if(id!==request.current)return;
+      setRows(data);setError('');
+    } catch(e) { if(id===request.current)setError(e.message); }
   };
   useEffect(() => {
     if (api.mode !== 'real' || !owner) return;
-    refresh(); api.conversations('all').then(setLeads).catch(e => setError(e.message));
+    setRows(null);setError('');refresh();
     const timer = setInterval(refresh, 10000);
-    return () => clearInterval(timer);
-  }, [owner]);
+    return () => {request.current++;clearInterval(timer)};
+  }, [owner,historyPage,failedOnly]);
   if (api.mode !== 'real' || !owner) return null;
+  const visibleSelection=leads.some(lead=>lead.id===selected)?selected:'';
   const action = async fn => {
     setBusy(true);
     try { const r = await fn(); say(r.message || 'Delivery queued'); await refresh(); }
@@ -294,22 +289,38 @@ function CrmDeliveries({ dirty, say, owner }) {
     <p className="muted">Send an existing lead to verify the connection. This creates or updates a record in your CRM. A delivered status means the receiver accepted it.</p>
     {dirty && <p role="status">Save your settings before testing the connection.</p>}
     <div className="row">
-      <select className="select" aria-label="Lead to send to CRM" value={selected} onChange={e => setSelected(e.target.value)}>
-        <option value="">Choose a lead with a phone number</option>
-        {leads.filter(l => l.phone && l.phone !== '?').map(l => <option key={l.id} value={l.id}>{l.name} ? {l.phone}</option>)}
+      <input className="input" type="search" aria-label="Search CRM leads" placeholder="Search by name or phone" maxLength={120}
+        value={query} onChange={e=>{setSelected('');search(e.target.value)}}/>
+      <select className="select" aria-label="Lead to send to CRM" disabled={loading||!leads.length} value={visibleSelection} onChange={e => setSelected(e.target.value)}>
+        <option value="">{loading?'Finding leads…':leads.length?'Choose a lead with a phone number':'No matching leads with a phone number'}</option>
+        {leads.filter(l => l.phone && l.phone !== '?' && l.phone !== '—').map(l => <option key={l.id} value={l.id}>{l.name} · {l.phone}</option>)}
       </select>
-      <button className="btn" disabled={dirty || busy || !selected} onClick={() => action(() => api.syncLead(selected))}>Send lead to CRM</button>
-      <button className="btn ghost" onClick={refresh}>Refresh</button>
+      <button className="btn" disabled={dirty || busy || !visibleSelection} onClick={() => action(() => api.syncLead(selected))}>Send lead to CRM</button>
+      <button className="btn ghost" onClick={()=>{refresh();loadLeads()}}>Refresh</button>
     </div>
+    {pages>1 && <nav className="work-pages" aria-label="CRM lead pages">
+      <button className="btn sm" disabled={page===1} onClick={()=>{setSelected('');setPage(page-1)}}>Previous</button>
+      {page} / {pages}
+      <button className="btn sm" disabled={page===pages} onClick={()=>{setSelected('');setPage(page+1)}}>Next</button>
+    </nav>}
+    {leadError && <p className="err" role="alert">Could not load leads. {leadError}</p>}
     {error && <p className="err" role="alert">{error}</p>}
-    <div className="tablewrap"><table>
+    <label><input type="checkbox" checked={failedOnly} disabled={busy}
+      onChange={e=>{showFailed(e.target.checked);showHistoryPage(1)}}/> Failed deliveries only</label>
+    {!rows && !error && <Loading label="Loading delivery history…"/>}
+    {rows?.length>0 && <div className="tablewrap"><table>
       <thead><tr><th>Lead</th><th>Status</th><th>Attempts</th><th>Result</th><th /></tr></thead>
-      <tbody>{rows.map(r => <tr key={r.id}>
-        <td>{r.name || r.phone}<small style={{display:'block'}}>{new Date(r.created_at).toLocaleString('en-IN')}</small></td>
-        <td>{r.status}</td><td>{r.attempts}</td><td>{r.last_error || (r.delivered_at ? 'Accepted by CRM' : 'Waiting for delivery')}</td>
+      <tbody>{rows?.map(r => <tr key={r.id}>
+        <td data-label="Lead">{r.name || r.phone}<small style={{display:'block'}}>{new Date(r.created_at).toLocaleString('en-IN')}</small></td>
+        <td data-label="Status">{r.status}</td><td data-label="Attempts">{r.attempts}</td><td data-label="Result">{r.last_error || (r.delivered_at ? 'Accepted by CRM' : 'Waiting for delivery')}</td>
         <td>{r.status === 'failed' && <button className="btn sm" disabled={busy || dirty} onClick={() => action(() => api.retryDelivery(r.id))}>Retry</button>}</td>
       </tr>)}</tbody>
-    </table></div>
-    {!rows.length && !error && <p className="muted">No deliveries yet. A saved webhook and a lead phone number are required.</p>}
+    </table></div>}
+    {rows?.length===0 && !error && <p className="muted">{historyPage>1?'No more deliveries.':failedOnly?'No failed deliveries.':'No deliveries yet. Save a CRM connection and select a lead with a phone number to send your first record.'}</p>}
+    {(historyPage>1||rows?.length===30)&&<nav className="work-pages" aria-label="Delivery history pages">
+      <button className="btn sm" disabled={busy||historyPage===1} onClick={()=>showHistoryPage(historyPage-1)}>Newer</button>
+      Page {historyPage}
+      <button className="btn sm" disabled={busy||rows?.length!==30} onClick={()=>showHistoryPage(historyPage+1)}>Older</button>
+    </nav>}
   </div>;
 }

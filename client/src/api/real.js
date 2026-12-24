@@ -96,6 +96,12 @@ export const realApi = {
   },
   logout,
   me: () => call('/api/me'),
+  platform: params=>call('/api/platform?'+new URLSearchParams(params)),
+  platformHistory: id=>call('/api/platform/'+id+'/history'),
+  decidePlan: (id,body)=>call('/api/platform/'+id+'/decision',{method:'POST',body}),
+  recordReceipt: (id,body)=>call('/api/platform/'+id+'/receipts',{method:'POST',body}),
+  plan: () => call('/api/plan'),
+  requestPlan: plan => call('/api/plan/request',plan?{method:'PUT',body:{plan}}:{method:'DELETE'}),
   overview: (start,end)=>call('/api/overview?'+new URLSearchParams({start,end,zone:Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'})),
   async stats() {
     const s = await call('/api/stats');
@@ -108,7 +114,11 @@ export const realApi = {
       funnel: { inquiries: s.total, qualified: s.qualified, hot: s.hot, visits: s.visits },
     };
   },
-  conversations: async tag => (await call(`/api/conversations?tag=${encodeURIComponent(tag || 'all')}&limit=1000`)).items.map(mapConv),
+  workspaceCounts: () => call('/api/workspace-counts'),
+  async workList(options) {
+    const result=await call('/api/work-list?'+new URLSearchParams(options));
+    return {...result,items:result.items.map(mapConv)};
+  },
   leadPage: async ({ tag = 'all', q = '', limit = 25, cursor,channel='',since='',until='',sort='priority' } = {}) => {
     const params = new URLSearchParams({ tag, q, channel,since,until,sort, limit: String(limit) });
     if (cursor) params.set('cursor', cursor);
@@ -194,7 +204,7 @@ export const realApi = {
   rotateCrmCallback: () => call('/api/integrations/connection/callback-secret',{method:'POST'}),
   crmCatalog: () => call('/api/integrations/catalog'),
   crmEvents: () => call('/api/integrations/callback-events'),
-  deliveries: () => call('/api/integrations/deliveries'),
+  deliveries: (page=1,failed=false) => call('/api/integrations/deliveries?'+new URLSearchParams({page,failed})),
   retryDelivery: id => call(`/api/integrations/deliveries/${id}/retry`, { method: 'POST' }),
   syncLead: id => call(`/api/integrations/sync/${id}`, { method: 'POST' }),
   reconnectWebsite: () => call('/api/channels/website/connect', { method: 'POST' }),

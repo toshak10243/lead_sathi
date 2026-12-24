@@ -1,3 +1,4 @@
+import {recordUsage} from './plan-usage.js';
 // The brain: reads the business knowledge + chat, returns the reply AND updated lead details.
 import { config } from '../config.js';
 import { settingsOf, isOpen } from '../settings.js';
@@ -95,6 +96,7 @@ export async function analyzeIntentSignals({ business, history }) {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data?.error?.message || `Gemini ${res.status}`);
+      await recordUsage(business.id,'gemini',model,'intent',data);
       return parseIntentSignals(data?.candidates?.[0]?.content?.parts?.[0]?.text || '');
     } catch (err) {
       geminiError = err;
@@ -110,6 +112,7 @@ export async function analyzeIntentSignals({ business, history }) {
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data?.error?.message || `Claude ${res.status}`);
+    await recordUsage(business.id,'anthropic',config.anthropic.model,'intent',data);
     const text = (data.content || []).filter(block => block.type === 'text').map(block => block.text).join('');
     return parseIntentSignals(text);
   }
@@ -150,6 +153,7 @@ async function generateClaudeReply({ business, knowledge, lead, history, apiKey 
   });
   const data = await res.json();
   if (!res.ok) throw new Error(data?.error?.message || `Claude ${res.status}`);
+  await recordUsage(business.id,'anthropic',config.anthropic.model,'reply',data);
   const text = (data.content || []).filter(b => b.type === 'text').map(b => b.text).join('');
   return parseJson(text);
 }
@@ -194,6 +198,7 @@ async function generateGeminiReply({ business, knowledge, lead, history, apiKey 
 
   const data = await res.json();
   if (!res.ok) throw new Error(data?.error?.message || `Gemini ${res.status}`);
+  await recordUsage(business.id,'gemini',model,'reply',data);
   const text = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
   return parseJson(text);
 }

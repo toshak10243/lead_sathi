@@ -84,6 +84,91 @@ test('sales pilot reliability',async t => {
     assert.equal(me.data.setup.knowledge,false);
     await pool.query("UPDATE businesses SET settings=$2 WHERE id=$1",[businessId,{ai:{reply_delay_sec:0},integrations:{webhook_url:'https://crm.example/bridge'}}]);
   });
+  await t.test('owner can request or cancel a plan without granting a subscription',async()=>{
+    assert.equal((await request('/api/plan',{auth:null})).status,401);
+    assert.equal((await request('/api/plan/request',{method:'PUT',body:{plan:'custom'}})).status,400);
+    const pending=await request('/api/plan/request',{method:'PUT',body:{plan:'growth'}});
+    assert.equal(pending.status,200);
+    assert.equal(pending.data.plan,'pilot');
+    assert.equal(pending.data.requested,'growth');
+    assert.equal((await request('/api/plan/request',{method:'DELETE'})).data.requested,null);
+    assert.equal((await request('/api/plan')).data.plan,'pilot');
+  });
+  await t.test('monthly AI usage stores model rates at response time',async()=>{
+    const {recordUsage,measureUsage}=await import('../src/services/plan-usage.js');
+    const rates={input:2,output:5};
+    assert.deepEqual(measureUsage('anthropic',{usage:{input_tokens:20,output_tokens:10}},rates),
+      {inputTokens:20,outputTokens:10,usd:0.00009});
+    assert.equal(measureUsage('gemini',{},rates).usd,null);
+    const before=process.env.AI_RATES_USD_PER_MILLION;
+    try{
+      process.env.AI_RATES_USD_PER_MILLION=JSON.stringify({'gemini:test':rates});
+      await recordUsage(businessId,'gemini','test','reply',{usageMetadata:{promptTokenCount:100,candidatesTokenCount:15,thoughtsTokenCount:5}});
+      delete process.env.AI_RATES_USD_PER_MILLION;
+      await recordUsage(businessId,'anthropic','test','intent',{usage:{input_tokens:50,output_tokens:8}});
+      const {usage}= (await request('/api/plan')).data;
+      assert.equal(usage.calls,2);
+      assert.equal(usage.intent_calls,1);
+      assert.equal(usage.input_tokens,150);
+      assert.equal(usage.output_tokens,28);
+      assert.equal(usage.estimated_usd,0.0003);
+      assert.equal(usage.unpriced,1);
+    }finally{
+      if(before===undefined)delete process.env.AI_RATES_USD_PER_MILLION;
+      else process.env.AI_RATES_USD_PER_MILLION=before;
+    }
+  });
+  await t.test('platform access, stale decisions and manual receipts across businesses',async()=>{
+    const previous=process.env.SUPER_ADMIN_USER_IDS;
+    const other=(await pool.query("INSERT INTO businesses(name) VALUES ('Sample Studio') RETURNING id")).rows[0].id;
+    const makeRequest=async()=> (await pool.query("INSERT INTO plan_requests(business_id,plan) VALUES ($1,'growth') RETURNING request_id",[other])).rows[0].request_id;
+    const endpoint='/api/platform/'+other;
+    try{
+      process.env.SUPER_ADMIN_USER_IDS='';
+      assert.equal((await request('/api/platform',{auth:null})).status,401);
+      assert.equal((await request('/api/platform')).status,403);
+      assert.equal((await request(endpoint+'/history')).status,403);
+      assert.equal((await request(endpoint+'/decision',{method:'POST',body:{}})).status,403);
+      assert.equal((await request(endpoint+'/receipts',{method:'POST',body:{}})).status,403);
+      assert.equal((await request('/api/me')).data.superAdmin,false);
+      process.env.SUPER_ADMIN_USER_IDS=userId;
+      assert.equal((await request('/api/me')).data.superAdmin,true);
+      const pending=await makeRequest();
+      const list=await request('/api/platform?filter=pending&q=Studio');
+      assert.equal(list.status,200);
+      assert.equal(list.data.total,1);
+      assert.equal(list.data.items[0].request_id,pending);
+      assert.equal(list.data.items[0].owner_email,undefined);
+      assert.equal(list.data.items[0].widget_key,undefined);
+      const decide=(requestId,approve)=>request(endpoint+'/decision',{method:'POST',body:{requestId,approve}});
+      await pool.query('DELETE FROM plan_requests WHERE business_id=$1',[other]);
+      const replacement=await makeRequest();
+      assert.equal((await decide(pending,true)).status,409);
+      assert.equal((await decide(replacement,false)).status,204);
+      assert.equal((await pool.query('SELECT plan FROM businesses WHERE id=$1',[other])).rows[0].plan,'pilot');
+      const fresh=await makeRequest();
+      const race=await Promise.all([decide(fresh,true),decide(fresh,true)]);
+      assert.deepEqual(race.map(r=>r.status).sort(),[204,409]);
+      assert.equal((await pool.query('SELECT plan FROM businesses WHERE id=$1',[other])).rows[0].plan,'growth');
+      assert.equal((await request('/api/plan')).data.plan,'pilot');
+      const pay=(reference,amountPaise)=>request(endpoint+'/receipts',{method:'POST',body:{reference,amountPaise}});
+      assert.equal((await pay('REF-1',-5)).status,400);
+      assert.equal((await pay('REF-1',10099)).status,201);
+      assert.equal((await pay('ref-1',10099)).status,409);
+      const history=(await request(endpoint+'/history')).data;
+      assert.equal(history.decisions.length,2);
+      assert.equal(history.receipts.length,1);
+      assert.equal(history.receipts[0].amount_paise,'10099');
+      const result=(await request('/api/platform?filter=growth')).data;
+      assert.equal(result.summary.received,'10099');
+      assert.equal(result.items[0].received,'10099');
+      assert.equal((await request('/api/platform?page=0')).status,400);
+    }finally{
+      if(previous===undefined)delete process.env.SUPER_ADMIN_USER_IDS;
+      else process.env.SUPER_ADMIN_USER_IDS=previous;
+      await pool.query('DELETE FROM businesses WHERE id=$1',[other]);
+    }
+  });
   await t.test('terminal job alerts send once, then rearm after recovery',async()=>{
     const {pollJobAlerts}=await import('../src/services/job-alerts.js');
     const fingerprint=randomUUID();
@@ -189,7 +274,13 @@ test('sales pilot reliability',async t => {
     await crm.processCrmDelivery(async()=>{throw new Error('CRM returned HTTP 401')});
     const terminal=(await pool.query("SELECT id FROM crm_deliveries WHERE status='failed'")).rows[0];
     assert.ok(terminal);
+    assert.deepEqual((await request('/api/integrations/deliveries?failed=true&page=1')).data.map(d=>d.id),[terminal.id]);
+    assert.deepEqual((await request('/api/integrations/deliveries?failed=true&page=2')).data,[]);
+    assert.equal((await request('/api/workspace-counts')).data.failures.crm,1);
     assert.equal((await request(`/api/integrations/deliveries/${terminal.id}/retry`,{method:'POST'})).status,200);
+    assert.equal((await request('/api/workspace-counts')).data.failures.crm,0);
+    await crm.processCrmDelivery(async()=>({status:200,leadId:'recovered-test'}));
+    assert.equal((await pool.query('SELECT status FROM crm_deliveries WHERE id=$1',[terminal.id])).rows[0].status,'delivered');
   });
   await t.test('takeover cancels an in-flight AI response, missing conversation returns 404',async()=>{
     let release, started;
@@ -259,6 +350,11 @@ test('sales pilot reliability',async t => {
     const salesToken=jwtFromCookie(await verifyFromEmail('sales@example.test'));
     assert.equal((await request('/auth/login',{method:'POST',auth:null,body:{email:'sales@example.test',password:'sales-pass-123'}})).status,200);
     assert.equal((await request('/api/team',{auth:salesToken})).status,403);
+    assert.equal((await request('/api/plan',{auth:salesToken})).status,403);
+    assert.equal((await request('/api/plan/request',{auth:salesToken,method:'PUT',body:{plan:'growth'}})).status,403);
+    assert.equal((await request('/api/work-list?view=crm',{auth:salesToken})).status,403);
+    assert.deepEqual((await request('/api/workspace-counts',{auth:salesToken})).data.failures,{});
+    assert.equal((await request('/api/work-list?view=inbox',{auth:salesToken})).data.items.some(c=>c.id===teamConversation),false);
     assert.equal((await request('/api/media',{auth:salesToken})).status,403);
     assert.equal((await request('/api/channels/operations',{auth:salesToken})).status,403);
     assert.equal((await request(`/api/privacy/customers/${teamConversation}/export`,{auth:salesToken})).status,403);
@@ -800,6 +896,46 @@ test('sales pilot reliability',async t => {
     assert.equal(signalIds.size,signalTotal);
     assert.equal(signalCursor,null);
     assert.equal((await request('/api/positive-customers?score=invalid')).status,400);
+  });
+  await t.test('10,000 older conversations remain searchable in Inbox, CRM and the follow-up queue',async()=>{
+    await pool.query(`WITH added AS (
+      INSERT INTO contacts(business_id,channel_type,external_id,name,phone)
+      SELECT $1,'imported','bulk-'||n,'Volume '||n,'91'||lpad(n::text,10,'0')
+      FROM generate_series(1,10000) n RETURNING id,business_id,external_id
+    ) INSERT INTO conversations(business_id,contact_id,channel_type,tag,last_message_at,unread,followup_due_at)
+      SELECT business_id,id,'imported',CASE WHEN external_id='bulk-10000' THEN 'warm' ELSE 'hot' END,
+        '2020-01-01'::timestamptz-substring(external_id from 6)::int*interval '1 minute',true,now()-interval '1 day'
+      FROM added`,[businessId]);
+    await pool.query(`INSERT INTO messages(conversation_id,sender,body)
+      SELECT c.id,'customer',CASE WHEN ct.external_id='bulk-10000' THEN 'Unique archived text' ELSE 'Sample inquiry' END
+      FROM conversations c JOIN contacts ct ON c.contact_id=ct.id
+      WHERE c.business_id=$1 AND ct.external_id LIKE 'bulk-%'`,[businessId]);
+    assert.equal((await request('/api/plan')).data.status,'reached');
+    const start=performance.now();
+    for(const view of ['inbox','crm','queue']){
+      const url='/api/work-list?view='+view+'&q=Volume&limit=25';
+      const result=await request(url+'&page=400');
+      assert.equal(result.status,200);
+      assert.equal(result.data.total,10000);
+      assert.equal(result.data.items.length,25);
+      assert.equal(result.data.unread,10000);
+      const exact=await request('/api/work-list?view='+view+'&q=Volume%2010000');
+      assert.equal(exact.data.total,1);
+      assert.equal(exact.data.items[0].name,'Volume 10000');
+    }
+    assert.equal((await request('/api/work-list?view=inbox&q=Unique%20archived&unread=true')).data.total,1);
+    assert.equal((await request('/api/work-list?view=queue&q=Volume&filter=hot')).data.total,9999);
+    assert.equal((await request('/api/work-list?view=queue&q=Volume&filter=due')).data.total,10000);
+    assert.equal((await request('/api/work-list?view=crm&q=91%200000010000')).data.total,1);
+    assert.ok((await request('/api/workspace-counts')).data.unread>=10000);
+    t.diagnostic('11 sequential requests on 10,000 added records: '+Math.round(performance.now()-start)+' ms');
+    const burst=performance.now();
+    const results=await Promise.all(Array.from({length:12},(_,i)=>
+      request('/api/work-list?view='+['inbox','queue','crm'][i%3]+'&q=Volume&page='+(i+1))));
+    assert.ok(results.every(r=>r.status===200&&r.data.total===10000&&r.data.items.length===25));
+    t.diagnostic('12 concurrent requests on 10,000 added conversations and messages: '+Math.round(performance.now()-burst)+' ms');
+    assert.equal((await request('/api/work-list?view=inbox&limit=101')).status,400);
+    assert.equal((await request('/api/work-list?view=queue&sort=invalid')).status,400);
   });
   await t.test('password recovery, cookie CSRF checks, and logout revoke sessions',async()=>{
     const missing=await request('/auth/forgot-password',{method:'POST',auth:null,body:{email:'missing@example.test'}});

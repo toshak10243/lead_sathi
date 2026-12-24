@@ -1,3 +1,4 @@
+import {useWorkList} from './useWorkList.js';
 import React,{useState,useEffect} from 'react';
 import {api} from '../api/index.js';
 import {Icon,Avatar,Tag,CHANNELS,timeAgo,Search,Loading,Empty} from '../components/ui.jsx';
@@ -23,10 +24,10 @@ export default function Home({me,go,say}){
       const id=++seq;
       try{
         if(!start||!end||end<start||Date.parse(end)-Date.parse(start)>365*864e5) throw Error('Choose a range of 1 to 366 days.');
-        const [rows,hot,due,report,stats]=await Promise.all([
-          api.overview(start,end),api.conversations('hot'),api.dueFollowups(),api.conversionReport(reportDays),api.stats?.()
+        const [rows,report,stats]=await Promise.all([
+          api.overview(start,end),api.conversionReport(reportDays),api.stats?.()
         ]);
-        if(live&&id===seq){set({rows,hot,due,report,stats,start,end});fail('')}
+        if(live&&id===seq){set({rows,report,stats,start,end});fail('')}
       }catch(e){if(live&&id===seq)fail(e.message)}
     };
     fail('');load();
@@ -48,10 +49,10 @@ export default function Home({me,go,say}){
           <button className="btn sun" title="Export all leads" onClick={()=>api.exportCsv().catch(e=>say(e.message))}><Icon name="download"/>Export CSV</button>}
       </div>
     </div>
+    {me.setup && me.user?.role==='owner' && <Setup initial={me.setup} go={go}/>}
     {error?<Empty retry={()=>reload(x=>x+1)}>{error}</Empty>:!data?<Loading label="Loading overview…"/>:<>
       <Analytics rows={data.rows} start={data.start} end={data.end}/>
-      <Queue {...data} go={go}/>
-      {me.setup&&<Setup owner={me.user?.role==='owner'} setup={me.setup} go={go}/>}
+      <Queue go={go}/>
       {stats&&<details className="card fold"><summary>Sales funnel · All time</summary><div className="tools">
         {Object.entries(stats.funnel).map(([key,n])=><span key={key}>{key==='visits'?'Visit requests':key} <b>{n}</b></span>)}
       </div></details>}
@@ -155,45 +156,66 @@ function Activity({days}){
   </svg>
 }
 
-function Queue({hot,due,go}){
-  const [query,search]=useState(''),[filter,select]=useState('all'),[sort,order]=useState(''),[page,setPage]=useState(0);
-  const all=new Map(due.map(d=>[d.id,{id:d.id,name:d.name||d.phone||'Customer',channel:d.channel_type,
-    tag:d.tag,phone:d.phone,due:d.followup_due_at,summary:d.followup_note||d.summary,lastAt:d.last_message_at}]));
-  for(const c of hot)if(!all.has(c.id))all.set(c.id,c);
-  const items=[...all.values()].filter(c=>(filter==='all'||(filter==='due'?c.due:c.tag==='hot'))&&
-    [c.name,c.phone,c.summary,c.channel].join(' ').toLowerCase().includes(query.toLowerCase()));
-  if(sort)items.sort((a,b)=>String(a[sort]||'').localeCompare(String(b[sort]||'')));
-  const last=Math.max(0,Math.ceil(items.length/6)-1),p=Math.min(page,last);
+function Queue({go}){
+  const [query,search]=useState(''),[filter,select]=useState('all'),[sort,order]=useState('');
+  const {items,total,page,pages,setPage,error,loading,refresh}=useWorkList('queue',{filter,sort,q:query,limit:6},60000);
+  const columns=[['Lead','name'],['Source','channel'],['Interest'],['Status','tag'],['Last contact','lastAt'],['Action']];
   return <section className="card queue">
-    <div className="tools"><h3>Follow-up queue <span>{items.length}</span></h3>
-      <Search value={query} onChange={v=>{search(v);setPage(0)}} placeholder="Search queue"/>
-      <select className="select" aria-label="Queue filter" value={filter} onChange={e=>{select(e.target.value);setPage(0)}}>
+    <div className="tools"><h3>Follow-up queue <span>{total}</span></h3>
+      <Search value={query} onChange={v=>{search(v);setPage(1)}} placeholder="Search queue"/>
+      <select className="select" aria-label="Queue filter" value={filter} onChange={e=>{select(e.target.value);setPage(1)}}>
         <option value="all">All leads</option><option value="hot">Hot leads</option><option value="due">Overdue</option>
-      </select><button className="link-btn" onClick={()=>go('inbox')}>Open inbox</button>
+      </select>
+      <select className="select queue-sort" aria-label="Sort queue by" value={sort} onChange={e=>{order(e.target.value);setPage(1)}}>
+        <option value="">Default order</option>
+        {columns.filter(([,key])=>key).map(([title,key])=><option key={key} value={key}>{title} ↑</option>)}
+      </select>
+      <button className="link-btn" onClick={()=>go('inbox')}>Open inbox</button>
     </div>
-    {!items.length?<Empty>No hot leads or overdue follow-ups match this view.</Empty>:<div className="tablewrap"><table><thead><tr>
-      {[['Lead','name'],['Source','channel'],['Interest'],['Status','tag'],['Last contact','lastAt'],['Action']].map(([title,key])=><th key={title}>
-        {key?<button className="sort" onClick={()=>{order(sort===key?'':key);setPage(0)}}>{title}{sort===key?' ↑':''}</button>:title}</th>)}
+    {loading?<Loading label="Loading follow-ups…"/>:error?<Empty retry={refresh}>{error}</Empty>:!items.length?<Empty>No hot leads or overdue follow-ups match this view.</Empty>:<div className="tablewrap"><table><thead><tr>
+      {columns.map(([title,key])=><th key={title}>
+        {key?<button className="sort" onClick={()=>{order(sort===key?'':key);setPage(1)}}>{title}{sort===key?' ↑':''}</button>:title}</th>)}
     </tr></thead><tbody>
-      {items.slice(p*6,p*6+6).map(c=>{
-        const interest=c.lead?.looking_for||c.lead?.need||c.summary||'—';
+      {items.map(c=>{
+        const due=c.followupDueAt && Date.parse(c.followupDueAt)<=Date.now();
+        const interest=c.lead?.looking_for||c.lead?.need||c.followupNote||c.summary||'—';
         return <tr key={c.id} onClick={()=>go('inbox',c.id)}>
           <td><div className="who"><Avatar name={c.name}/>{c.name}</div></td><td>{source(c.channel)}</td>
-          <td title={interest}>{interest}</td><td>{c.due?<span className="tag due" title={new Date(c.due).toLocaleString()}>Overdue</span>:<Tag tag={c.tag}/>}</td>
+          <td title={interest}>{interest}</td><td>{due?<span className="tag due" title={new Date(c.followupDueAt).toLocaleString()}>Overdue</span>:<Tag tag={c.tag}/>}</td>
           <td>{c.lastAt?timeAgo(c.lastAt):'—'}</td><td><button className="link-btn" aria-label={'Review '+c.name}>Review</button></td>
         </tr>
       })}
     </tbody></table></div>}
-    {last>0&&<div className="tools"><button className="btn sm" disabled={!p} onClick={()=>setPage(p-1)}>Previous</button>
-      {p+1} / {last+1}<button className="btn sm" disabled={p===last} onClick={()=>setPage(p+1)}>Next</button></div>}
+    {pages>1&&<div className="tools"><button className="btn sm" disabled={page===1} onClick={()=>setPage(page-1)}>Previous</button>
+      {page} / {pages}<button className="btn sm" disabled={page===pages} onClick={()=>setPage(page+1)}>Next</button></div>}
   </section>
 }
 
-function Setup({owner,setup,go}){
-  const steps=[['knowledge','Business knowledge','knowledge'],['ai','AI provider','settings'],['channel','Customer channel','channels'],['crm','CRM webhook','settings']];
-  const pct=steps.filter(([key])=>setup[key]).length*25;
-  return <details className="card fold"><summary>Business setup · {pct}% <progress max="100" value={pct}/></summary>
-    <div className="tools">{steps.map(([key,name,route])=><button className="btn" key={key} disabled={!owner && route==="settings"} onClick={()=>go(route)}>
-      <Icon name={setup[key]?'checkCircle':'clock'}/>{name} · {setup[key]?'Ready':'Pending'}</button>)}</div>
+function Setup({initial,go}){
+  const [setup,setSetup]=useState(initial);
+  const [stale,setStale]=useState(false);
+  const [attempt,retry]=useState(0);
+  useEffect(()=>{
+    let active=true;
+    api.me().then(result=>{
+      if(active && result.setup){setSetup(result.setup);setStale(false)}
+    }).catch(()=>{if(active)setStale(true)});
+    return ()=>{active=false};
+  },[attempt]);
+  const steps=[
+    ['knowledge','Add business knowledge','knowledge','Review knowledge'],
+    ['channel','Connect a Meta channel','channels','Manage channels'],
+    ['crm','Connect your CRM','settings','Manage CRM']
+  ];
+  const ready=steps.filter(([key])=>setup[key]).length+Number(setup.ai);
+  return <details className="card fold setup-guide" open={ready<4}>
+    <summary>Business setup · {ready} of 4 configured <progress aria-label="Setup progress" max="4" value={ready}/></summary>
+    {stale && <p role="alert">Setup status may be outdated. <button className="link-btn" onClick={()=>retry(n=>n+1)}>Refresh</button></p>}
+    <div className="tools">
+      {steps.map(([key,name,route,manage])=><button className="btn" key={key} onClick={()=>go(route,null,key==='crm'?'integrations':'business')}>
+        <Icon name={setup[key]?'checkCircle':'clock'}/>{setup[key]?manage:name}
+      </button>)}
+    </div>
+    <p className="muted">{setup.ai?'AI provider configured. Test replies in AI Knowledge.':'Ask your server administrator to configure a Gemini or Anthropic API key.'}</p>
   </details>
 }

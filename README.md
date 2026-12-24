@@ -133,6 +133,8 @@ Install PostgreSQL client tools (`pg_dump` and `pg_restore`) on the deployment h
 
 For a restore drill, create a fresh disposable database on the same PostgreSQL server, set `RESTORE_DRILL_DATABASE_URL` to that database, then run `npm run db:restore-drill -- /absolute/path/to/backup.dump`. The script rejects the source database and any nonempty target, restores in one transaction, and checks business, conversation, and message counts. It also reports the migration count when the archive contains a ledger; pre-migration archives report zero. Remove the disposable database after reviewing the result. Test production backups on a regular schedule before relying on them.
 
+With no webhook configured, check the local server logs for failed jobs. The owner bell refreshes every 30 seconds and shows unresolved CRM, inbound and intent failures for that business. Open Settings → Integrations and select **Failed deliveries only** to review and retry CRM failures. The server log also covers unassigned inbound failures and process-wide AI failure counts. AI failure counts are cumulative since startup.
+
 Set `ALERT_WEBHOOK_URL` to an operator-owned HTTPS endpoint to receive terminal failure counts for inbound, intent, CRM, and AI jobs. The server checks every minute and repeats unresolved alerts hourly. Configure the endpoint and verify delivery during rollout; `/readyz` also reports queue status.
 
 ## 5. API (dashboard)
@@ -143,6 +145,8 @@ Set `ALERT_WEBHOOK_URL` to an operator-owned HTTPS endpoint to receive terminal 
 | POST | /auth/verify-email, /auth/resend-verification | verify an email address or resend its link |
 | POST | /auth/forgot-password, /auth/reset-password | request a reset link or change a password |
 | GET | /api/me, /api/stats | business + dashboard numbers |
+| GET | /api/work-list?view=inbox&page=1&limit=40 | Search and page Inbox, follow-up queue or CRM leads using view inbox, queue or crm. Supports q, channel, filter, unread and sort. Maximum 100 rows per page. |
+| GET | /api/workspace-counts | Scoped unread total and owner-only failure counts |
 | GET | /api/conversations?tag=hot&q=...&limit=25&cursor=... | server-side lead search, status filter and cursor pagination; returns `items`, `total`, `counts`, `nextCursor` (default 100, maximum 1,000 per page) |
 | GET | /api/conversations/:id | chat + messages |
 | GET | /api/privacy/customers/:conversationId/export | owner-only customer JSON export |
@@ -218,6 +222,24 @@ Twilio owner-first click-to-call is the Phase 2 telephony alternative. WhatsApp 
 Settings → Business → Industry **Real estate** chunte hi AI ye details collect karta hai: configuration (2/3/4 BHK), budget, preferred area/project, self use ya investment, timeline, site visit ka time. Leads table aur Inbox ka lead panel bhi inhi fields ke hisaab se badal jaata hai (solar me: city, bill, roof, timeline, system).
 
 Builder platform **Nivaas** se jodne ke liye: Nivaas → Settings → LeadSathi & WhatsApp se webhook URL copy karke yahan Settings → Integrations → Webhook URL me paste karein. Hot lead / site visit hote hi lead Nivaas me sales agent ya broker ko assign ho jaati hai.
+
+## Plans and launch checks
+
+Owners can open **Settings → Plan & usage**. Conversation allowances follow the existing Pilot (500), Starter (300) and Growth (unlimited) tiers. New conversations count by creation date in India, including imports and test conversations. At 80% and 100% the page highlights usage. No leads are blocked or charged. A request is pending until cancelled or handled manually. Operators can list pending requests with `SELECT business_id, plan, requested_at FROM plan_requests ORDER BY requested_at`. No checkout or automatic entitlement change is connected.
+
+Migration 0004 adds aggregate reporting from per-response AI records. Token tracking starts after migration. Set `AI_RATES_USD_PER_MILLION` in the server environment to a JSON object keyed by `gemini:MODEL` or `anthropic:MODEL`, replacing MODEL with the configured model name. Each entry has numeric `input` and `output` rates in USD per million tokens. Restart the API after changes. Rates affect future estimates only. Calls with missing usage, missing rates or cached tokens are excluded from cost estimates. The estimate covers successful provider responses, including intent analysis, test calls and retries. It excludes taxes and additional provider fees.
+
+Run `npm run check:launch` in server/ against the intended environment. It checks launch configuration and migration checksums without writing data or sending provider requests. Blockers return a nonzero exit code. Verify real credentials, account access, backup scheduling and payment processing separately.
+
+## Super Admin
+
+Open `http://localhost:5174/#platform` with the demo running on port 5174 to try sample reviews and receipts. Demo entries reset when the page reloads.
+
+For the API, back up the database and run `npm run db:migrate` from server/. Migration 0005 adds request IDs, plan decisions and manual receipts. Access is disabled by default. Set `SUPER_ADMIN_USER_IDS` in server/.env to a comma-separated list of explicitly authorized user UUIDs and restart the API. Only active, verified owners in this list can open **Manage → Super Admin**. Remove the ID and restart to revoke platform access. Use a dedicated operator account with private credentials. Never authorize the shared seed login.
+
+The directory searches business names and IDs. Usage and recorded receipts are monthly totals in India time. AI estimates exclude unpriced responses. Review a pending plan request to approve or decline it. An approval changes the plan immediately. The server rejects cancelled, replaced and previously reviewed requests. Both decisions and receipts store the acting user ID. History shows the latest ten entries per category.
+
+Record only payments already received outside LeadSathi. Enter the INR amount and a unique non-sensitive receipt reference. The entry is permanent in the dashboard. It does not collect funds, activate a plan, generate an invoice or issue a refund.
 
 ## Verification
 

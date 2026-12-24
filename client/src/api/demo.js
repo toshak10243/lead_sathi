@@ -245,7 +245,9 @@ const summarize = c => {
   return { ...clone(rest), createdAt:messages[0]?.at, assignedTo: c.assigned_to || null, assignedName: team.find(member => member.id === c.assigned_to)?.name || null, lastBody: last?.body, lastSender: last?.sender };
 };
 
+import {platformDemo} from './platformDemo.js';
 export const demoApi = {
+  ...platformDemo,
   mode: 'demo',
   aiStatus: () => aiStatus,
   isLoggedIn: () => true,
@@ -254,7 +256,7 @@ export const demoApi = {
   async me() {
     await wait();
     const aiMsgs = convs.reduce((n, c) => n + c.messages.filter(m => m.sender === 'ai').length, 0);
-    return { business: clone(business), user: { name: 'Vikram Singh', email: 'owner@suryaurja.in', role: 'owner' }, usage: { conversations: 184, ai_messages: 612 + aiMsgs }, publicUrl: 'https://api.leadsathi.in' };
+    return { superAdmin:true, business: clone(business), user: { name: 'Vikram Singh', email: 'owner@suryaurja.in', role: 'owner' }, usage: { conversations: 184, ai_messages: 612 + aiMsgs }, publicUrl: 'https://api.leadsathi.in' };
   },
   async overview(start,end) {
     return convs.flatMap(c=>{
@@ -269,6 +271,22 @@ export const demoApi = {
       return [{day,channel:c.channel,n:1,qualified:+['hot','warm'].includes(c.tag),hot:+(c.tag==='hot'),
         handled:+c.messages.some(m=>m.sender==='ai'),seconds:times.reduce((a,b)=>a+b,0)/(times.length||1),timed:+!!times.length}];
     });
+  },
+  async workspaceCounts(){return {unread:convs.filter(c=>c.unread).length,failures:{}}},
+  async workList({view,q,channel,filter,sort,page,limit,unread}){
+    await wait(60);
+    const due=c=>c.followupDueAt&&Date.parse(c.followupDueAt)<=Date.now();
+    const matches=convs.filter(c=>{
+      if(view==='queue'&&c.tag!=='hot'&&!due(c))return false;
+      if(filter==='due'?!due(c):filter!=='all'&&c.tag!==filter)return false;
+      if(channel&&channel!==c.channel)return false;
+      return [c.name,c.phone,c.summary,c.channel,c.followupNote,...Object.values(c.lead||{}),
+        ...(view==='inbox'?c.messages.map(m=>m.body):[])].join(' ').toLowerCase().includes(q.toLowerCase()) ||
+        (/^[+\d -]+$/.test(q)&&/\d/.test(q)&&c.phone?.replace(/\D/g,'').includes(q.replace(/\D/g,'')));
+    });
+    const rows=matches.filter(c=>!unread||c.unread).sort((a,b)=>sort?
+      String(a[sort]||'').localeCompare(String(b[sort]||'')):new Date(b.lastAt)-new Date(a.lastAt));
+    return {items:rows.slice((page-1)*limit,page*limit).map(summarize),total:rows.length,unread:matches.filter(c=>c.unread).length};
   },
   async conversations(tag) {
     await wait(60);

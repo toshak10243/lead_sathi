@@ -1,3 +1,5 @@
+import platform,{isSuperAdmin} from './platform.js';
+import {plans,planSummary} from '../services/plan-usage.js';
 import { Router } from '../middleware/router.js';
 import { one, many, q, withTransaction } from '../db.js';
 import { createHash, randomBytes } from 'node:crypto';
@@ -31,6 +33,7 @@ import { assignNewLead } from '../services/lead-assignment.js';
 const r = Router();
 r.use(requireAuth);
 r.use((_req,res,next) => { res.set('Cache-Control','private, no-store'); next(); });
+r.use('/platform',platform);
 r.use('/integrations', requireOwnerOrManager, integrations);
 r.use('/media', requireOwnerOrManager, media);
 r.use('/privacy', requireOwner, privacy);
@@ -96,7 +99,27 @@ r.get('/me', async (req, res) => {
   } else if (req.user.role!=='owner') {
     business.settings.integrations={crm:business.settings.integrations.crm};
   }
-  res.json({ business, user, usage, setup, ai: { configured: !!(config.gemini.apiKey || config.anthropic.apiKey) }, meta: { appId: config.meta.appId, waConfigId: config.meta.waConfigId, graphVersion: config.meta.graph.split('/').pop() }, publicUrl: config.publicUrl });
+  res.json({ business, user, superAdmin:isSuperAdmin(req.user), usage, setup, ai: { configured: !!(config.gemini.apiKey || config.anthropic.apiKey) }, meta: { appId: config.meta.appId, waConfigId: config.meta.waConfigId, graphVersion: config.meta.graph.split('/').pop() }, publicUrl: config.publicUrl });
+});
+
+r.get('/plan',requireOwner,async(req,res)=>{
+  res.json(await planSummary(req.businessId));
+});
+
+r.put('/plan/request',requireOwner,async(req,res)=>{
+  const target=req.body?.plan;
+  if(!plans.some(p=>p.id===target&&p.monthlyInr>0))return res.status(400).json({error:'Choose Starter or Growth.'});
+  const saved=await one(`INSERT INTO plan_requests(business_id,requested_by,plan)
+    SELECT id,$2,$3 FROM businesses WHERE id=$1 AND plan<>$3
+    ON CONFLICT(business_id) DO UPDATE SET requested_by=$2,plan=$3,requested_at=now(),request_id=gen_random_uuid()
+    RETURNING plan`,[req.businessId,req.user.uid,target]);
+  if(!saved)return res.status(409).json({error:'This plan is already active.'});
+  res.json(await planSummary(req.businessId));
+});
+
+r.delete('/plan/request',requireOwner,async(req,res)=>{
+  await q('DELETE FROM plan_requests WHERE business_id=$1',[req.businessId]);
+  res.json(await planSummary(req.businessId));
 });
 
 /** Business profile + any part of the settings object (merged, so partial updates are fine). */
@@ -519,6 +542,66 @@ r.get('/reports/conversions', async (req,res) => {
 });
 
 // ---------- Conversations ----------
+r.get('/workspace-counts', async (req,res)=>{
+  const {unread}=await one(`SELECT count(*)::int AS unread FROM conversations
+    WHERE business_id=$1 AND unread AND ($2::uuid IS NULL OR assigned_to=$2)`,
+    [req.businessId,assignedOnly(req)?req.user.uid:null]);
+  const failures=req.user.role==='owner' ? await one(`SELECT
+    (SELECT count(*)::int FROM crm_deliveries WHERE business_id=$1 AND status='failed') AS crm,
+    (SELECT count(*)::int FROM inbound_jobs WHERE business_id=$1 AND status='failed') AS inbound,
+    (SELECT count(*)::int FROM intent_jobs WHERE business_id=$1 AND status='failed') AS intent`,[req.businessId]) : {};
+  res.json({unread,failures});
+});
+
+// Page the three work lists independently of the Leads export and its priority order.
+r.get('/work-list', async (req,res)=>{
+  const {view,filter='all',sort='',unread='false'}=req.query;
+  const orders=new Map([['name','ct.name'],['channel','c.channel_type'],['tag','c.tag'],['lastAt','c.last_message_at']]);
+  if(!['queue','inbox','crm'].includes(view) || !['true','false'].includes(unread) ||
+     !(view==='queue'?['all','hot','due']:['all','new','hot','warm','cold']).includes(filter) ||
+     (sort!=='' && !orders.has(sort))) return res.status(400).json({error:'Invalid list filters.'});
+  if(view==='crm' && req.user.role!=='owner')return res.sendStatus(403);
+  const page=pageSize(req.query.page,1,Number.MAX_SAFE_INTEGER);
+  const limit=pageSize(req.query.limit,25,100);
+  if(!Number.isSafeInteger(page*limit))return res.sendStatus(400);
+  const q=searchText(req.query.q),channel=searchText(req.query.channel);
+  const params=[req.businessId];
+  const bind=value=>{params.push(value);return '$'+params.length};
+  const clauses=['c.business_id=$1'];
+  if(assignedOnly(req)) clauses.push('c.assigned_to='+bind(req.user.uid));
+  if(channel) clauses.push('c.channel_type='+bind(channel));
+  const due='c.followup_due_at<=now()';
+  if(view==='queue'){
+    clauses.push(filter==='all'?`(c.tag='hot' OR ${due})`:filter==='due'?due:"c.tag='hot'");
+  }else if(filter!=='all') clauses.push('c.tag='+bind(filter));
+  if(view==='crm') clauses.push("ct.phone ~ '[0-9]'");
+  if(q){
+    const pattern=bind(likePattern(q));
+    const fields=['ct.name','ct.phone'];
+    if(view!=='crm') fields.push('c.summary','c.lead_fields::text','c.channel_type','c.followup_note');
+    const matches=fields.map(field=>field+' ILIKE '+pattern);
+    if(/^[+()\d -]+$/.test(q)&&/\d/.test(q))
+      matches.push(`regexp_replace(ct.phone,'[^0-9]','','g') LIKE ${bind('%'+q.replace(/\D/g,'')+'%')}`);
+    if(view==='inbox') matches.push(`EXISTS (SELECT 1 FROM messages m WHERE m.conversation_id=c.id AND m.body ILIKE ${pattern})`);
+    clauses.push('('+matches.join(' OR ')+')');
+  }
+  const where=clauses.join(' AND ');
+  const onlyUnread=unread==='true';
+  const order=orders.get(sort) || (view==='queue'?
+    'CASE WHEN '+due+' THEN c.followup_due_at END ASC NULLS LAST,c.last_message_at DESC':'c.last_message_at DESC');
+  const base=' FROM conversations c JOIN contacts ct ON ct.id=c.contact_id';
+  const select=view==='crm'?'SELECT c.id,ct.name,ct.phone'+base:
+    view==='queue'?`SELECT c.id,ct.name,ct.phone,c.channel_type,c.tag,c.summary,c.lead_fields,
+      c.followup_due_at,c.followup_note,c.last_message_at`+base:CONV_SELECT;
+  const [items,counts]=await Promise.all([
+    many(`${select} WHERE ${where}${onlyUnread?' AND c.unread':''}
+      ORDER BY ${order},c.id DESC LIMIT $${params.length+1} OFFSET $${params.length+2}`,[...params,limit,(page-1)*limit]),
+    one(`SELECT count(*)::int AS total,count(*) FILTER(WHERE c.unread)::int AS unread
+      FROM conversations c JOIN contacts ct ON ct.id=c.contact_id WHERE ${where}`,params)
+  ]);
+  res.json({items,total:onlyUnread?counts.unread:counts.total,unread:counts.unread});
+});
+
 r.get('/conversations', async (req, res) => {
   const tag = req.query.tag || 'all';
   if (!['all','hot','new','warm','cold'].includes(tag)) return res.status(400).json({ error: 'Invalid lead status.' });
@@ -926,10 +1009,12 @@ r.post('/notifications/read', async (req, res) => {
 
 // ---------- CRM delivery status ----------
 r.get('/integrations/deliveries', requireOwner, async (req,res) => {
+  const page=pageSize(req.query.page,1,Math.floor(Number.MAX_SAFE_INTEGER/30));
   const rows = await many(`SELECT d.id,d.conversation_id,d.status,d.attempts,d.last_error,d.response_status,d.remote_lead_id,
     d.created_at,d.delivered_at,ct.name,ct.phone FROM crm_deliveries d
     JOIN conversations c ON c.id=d.conversation_id JOIN contacts ct ON ct.id=c.contact_id
-    WHERE d.business_id=$1 ORDER BY d.created_at DESC LIMIT 30`,[req.businessId]);
+    WHERE d.business_id=$1 AND (NOT $2::boolean OR d.status='failed')
+    ORDER BY d.created_at DESC,d.id DESC LIMIT 30 OFFSET $3`,[req.businessId,req.query.failed==='true',(page-1)*30]);
   res.json(rows);
 });
 r.post('/integrations/deliveries/:id/retry', requireOwner, async (req,res) => {

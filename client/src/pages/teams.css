@@ -148,3 +148,9 @@
  .tm-form :is(.input,.select,.textarea){font-size:16px}
  .tm-page .tm-profile .tm-person b,.tm-page .tm-profile .tm-person small{white-space:normal;overflow-wrap:anywhere}
 }
+
+@media(max-width:420px){
+ .tm-tabs{gap:10px;justify-content:space-between;padding-inline:10px}
+ .tm-tabs button{gap:4px}
+ .tm-tabs svg{display:none}
+}
