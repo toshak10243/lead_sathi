@@ -59,8 +59,10 @@ export async function saveMessage(conversationId, sender, body, externalId = nul
     `UPDATE conversations SET last_message_at = now(),
        unread = CASE WHEN $2 = 'customer' THEN true ELSE unread END,
        last_customer_at = CASE WHEN $2 = 'customer' THEN now() ELSE last_customer_at END,
+       reminder_steps = CASE WHEN $2 = 'customer' THEN '{}' ELSE reminder_steps END,
+       sales_due_at = CASE WHEN $2 IN ('customer','owner') AND $3 <> 'failed' THEN NULL ELSE sales_due_at END,
        followups = CASE WHEN $2 = 'customer' THEN 0 ELSE followups END
-     WHERE id = $1`, [conversationId, sender]);
+     WHERE id = $1`, [conversationId, sender, msg.status]);
   return msg;
 }
 
@@ -189,6 +191,7 @@ async function generateAndSend(conversationId, channel, followup) {
   const conv = await one(`SELECT c.*, ct.external_id, ct.name AS contact_name, ct.phone AS contact_phone
                           FROM conversations c JOIN contacts ct ON ct.id = c.contact_id WHERE c.id = $1`, [conversationId]);
   if (!conv || !conv.ai_enabled || ['booked','lost','opted_out'].includes(conv.crm_state?.stage)) return null;
+  if (followup && (conv.sold_on || conv.crm_state?.stage==='converted')) return null;
   const business = await one(`SELECT * FROM businesses WHERE id = $1`, [conv.business_id]);
   const settings = settingsOf(business);
   if (conv.ai_replies >= settings.ai.max_ai_replies) { await pauseAI(conv, 'Maximum AI replies reached. Please take over.'); return null; }
@@ -248,6 +251,7 @@ async function generateAndSend(conversationId, channel, followup) {
     await withTransaction(async db => {
       const { rows: [fresh] } = await db.query('SELECT * FROM conversations WHERE id=$1 FOR UPDATE',[conv.id]);
       if (!fresh.ai_enabled || fresh.automation_version !== conv.automation_version) return;
+      if (followup && fresh.sold_on) return;
       const { rows: [latest] } = await db.query("SELECT id FROM messages WHERE conversation_id=$1 AND sender<>'system' ORDER BY created_at DESC,id DESC LIMIT 1",[conv.id]);
       if (latest?.id !== history.at(-1).id) return;
       intentCount = await storeIntentSignals(db, business, conv.id, history.at(-1), out.intent_signals || []);

@@ -244,3 +244,19 @@ Record only payments already received outside LeadSathi. Enter the INR amount an
 ## Verification
 
 Run `npm test` in `server/`, and `npm test` plus `npm run build` in `client/`. The server integration tests use isolated PostgreSQL schemas and simulated external providers; they do not certify a live Meta, AI, CRM or calling account. The client tests cover CSV parsing and mapping, not browser layout or accessibility. See [RELEASE_READINESS.md](RELEASE_READINESS.md) for the last recorded results and live acceptance steps.
+
+## Customer 360°
+
+Open **Lead details → Customer 360°** in Leads or Inbox. Owners and managers can review matches by Indian mobile number or search by name or phone. Confirm the identity before linking. To add several records, keep the same profile open and link each individual conversation. Open a different member of the profile to unlink the current one.
+
+Links combine the history view only. Original messages, call logs, assignments, campaign sources, AI context and privacy export/deletion rules stay separate from linking. Sales and support see only their assigned conversations. Run `npm run db:migrate` in `server/` after backing up the database to install migration 0006.
+
+## Sales workspace
+
+Back up the database, apply migration 0007 with `npm run db:migrate` in `server/`, restart the API and open `#sales`. The live workspace refreshes every minute. Dates use India Standard Time. Demo data resets on reload and runs without background workers.
+
+- **Lead scores** rank open conversations first. Qualification contributes up to 30 points, a phone number 10, budget or electricity bill 15, purchase timeline 10, strongest active AI intent confidence 20 and an upcoming meeting 15. These are prioritization rules using existing AI and team data. No extra model call is made. A score is not a probability of purchase.
+- **Unattended** flags an unanswered customer message, form submission or imported lead after 30 minutes, including outside business hours. A successful human reply, connected call, completed meeting or manual acknowledgment clears the current wait. AI replies do not count. The bell alerts once per wait during the first 24 hours. Older waits remain in the list.
+- **Follow-ups** schedule internal reminders after 1, 24 and 72 hours or after 1, 3 and 7 days. Each interval runs from enrollment. Customer replies, sale recording and terminal CRM states stop the sequence. Missed steps are combined on restart. Existing outbound automation in Settings remains separate.
+- **Calendar** books internal appointments for the assigned team member or the person booking an unassigned lead. Rescheduling uses the current assignee. Overlapping appointments for the same host or lead are blocked. A running server checks every minute for meetings starting within 15 minutes. Alerts appear in the workspace bell. No external invites are sent.
+- **Revenue** lets owners and managers record one editable INR sale per conversation and enter total monthly spend by campaign. Campaigns with the same name share a row across channels. Revenue uses sale date. Conversion measures the share of inquiries created in the selected month with a recorded sale to date. Marketing ROI uses revenue less campaign spend divided by spend, without product or overhead costs. Missing spend suppresses overall ROI. Customer 360° links do not combine sales.

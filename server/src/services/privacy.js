@@ -31,7 +31,8 @@ async function customerRecords(db, businessId, contactIds) {
     db.query('SELECT id,conversation_id,status,attempts,last_error,response_status,remote_lead_id,created_at,delivered_at FROM crm_deliveries WHERE business_id=$1 AND conversation_id=ANY($2::uuid[]) ORDER BY created_at,id', [businessId,ids]),
   ];
   const [contacts,messages,calls,intentSignals,notifications,crmDeliveries] = await Promise.all(queries);
-  return { contacts:contacts.rows, conversations, messages:messages.rows, calls:calls.rows,
+  const meetings=(await db.query('SELECT id,conversation_id,title,starts_at,minutes,status FROM sales_meetings WHERE conversation_id=ANY($1::uuid[])',[ids])).rows;
+  return { contacts:contacts.rows, conversations, messages:messages.rows, calls:calls.rows, meetings,
     intentSignals:intentSignals.rows, notifications:notifications.rows, crmDeliveries:crmDeliveries.rows };
 }
 

@@ -1,3 +1,5 @@
+import customers from './customers.js';
+import sales from './sales.js';
 import platform,{isSuperAdmin} from './platform.js';
 import {plans,planSummary} from '../services/plan-usage.js';
 import { Router } from '../middleware/router.js';
@@ -34,6 +36,8 @@ const r = Router();
 r.use(requireAuth);
 r.use((_req,res,next) => { res.set('Cache-Control','private, no-store'); next(); });
 r.use('/platform',platform);
+r.use('/customers',customers);
+r.use('/sales',sales);
 r.use('/integrations', requireOwnerOrManager, integrations);
 r.use('/media', requireOwnerOrManager, media);
 r.use('/privacy', requireOwner, privacy);
@@ -530,7 +534,7 @@ r.get('/reports/conversions', async (req,res) => {
     SELECT c.id,c.channel_type,
       left(COALESCE(NULLIF(c.ad_source->>'campaign',''),NULLIF(c.ad_source->>'campaign_name',''),
         NULLIF(c.ad_source->>'ad_name',''),'Unattributed'),100) AS campaign,
-      (c.crm_state->>'stage' IN ('booked','converted') OR EXISTS (
+      (c.sold_on IS NOT NULL OR c.crm_state->>'stage' IN ('booked','converted') OR EXISTS (
         SELECT 1 FROM positive_customer_signals s WHERE s.conversation_id=c.id AND s.status='booked')) AS converted
     FROM conversations c WHERE c.business_id=$1 AND c.created_at>=now()-($2 * interval '1 day')
       AND ($3::uuid IS NULL OR c.assigned_to=$3)
@@ -949,6 +953,10 @@ r.patch('/positive-customers/:id', validate(updatePositiveCustomerSchema), async
     RETURNING id, conversation_id, theme_id, theme_name, score, status, assigned_to`,
   [...values,assignedOnly(req) ? req.user.uid : null]);
   if (!signal) return res.sendStatus(404);
+  if (signal.status==='booked') {
+    await q("UPDATE conversations SET reminder_steps='{}',sales_due_at=NULL WHERE id=$1 AND business_id=$2",
+      [signal.conversation_id,req.businessId]);
+  }
   if (assigned_to !== undefined) {
     await q('UPDATE conversations SET assigned_to=$3 WHERE id=$1 AND business_id=$2',
       [current.conversation_id,req.businessId,assigned_to]);

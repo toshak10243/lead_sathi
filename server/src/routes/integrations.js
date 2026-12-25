@@ -101,6 +101,8 @@ crmCallbacks.post('/:businessId',async(req,res)=>{
       const terminal=['booked','lost','opted_out'].includes(body.data.stage);
       const updated=await db.query(`UPDATE conversations SET crm_state=crm_state||$3::jsonb,
         ai_enabled=CASE WHEN $4 THEN false ELSE ai_enabled END, automation_version=automation_version+CASE WHEN $4 THEN 1 ELSE 0 END,
+        reminder_steps=CASE WHEN $4 THEN '{}' ELSE reminder_steps END,
+        sales_due_at=CASE WHEN $4 THEN NULL ELSE sales_due_at END,
         tag=CASE WHEN $5 IN ('lost','opted_out') THEN 'cold' ELSE tag END WHERE id=$1 AND business_id=$2 RETURNING id`,
         [body.conversation_id,businessId,JSON.stringify({...body.data,updated_at:new Date().toISOString()}),terminal,body.data.stage||'']);
       if(!updated.rowCount) {const err=new Error('Conversation not found');err.status=404;throw err;}

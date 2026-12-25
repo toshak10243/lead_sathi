@@ -20,7 +20,8 @@ function ContactAvatar({conv, size}) {
 const FILTERS = [['all', 'All'], ['hot', 'Hot'], ['warm', 'Warm'], ['new', 'New'], ['cold', 'Junk']];
 const QUICK = ['3kW ka total kitna padega?', 'Subsidy kab tak aati hai?', 'EMI milegi?', 'Mera bill 4500 hai', 'Battery wala system hai?', 'Discount doge?', 'Manager se baat karni hai'];
 
-export default function Inbox({ me, openId, setOpenId, say }) {
+import Customer360 from './Customer360.jsx';
+export default function Inbox({ me, openId, setOpenId, say, go }) {
   const FIELDS = leadFields(me?.business);
   const [channel,setChannel]=useState('');
   const [unread,onlyUnread]=useState(false);
@@ -177,7 +178,7 @@ export default function Inbox({ me, openId, setOpenId, say }) {
           chatError?.id===openId ? <Empty retry={()=>{setChatError(null);loadConv(openId)}}>{chatError.message}</Empty> :
           <Loading label="Opening conversation…"/>}
       </section>}
-      {conv && conv.id===openId && leadOpen && <LeadPanel key={'lead-'+conv.id} conv={conv} fields={FIELDS} me={me} onClose={() => setLeadOpen(false)}
+      {conv && conv.id===openId && leadOpen && <LeadPanel go={go} key={'lead-'+conv.id} conv={conv} fields={FIELDS} me={me} onClose={() => setLeadOpen(false)}
         onSaved={() => loadConv(conv.id)} onDeleted={() => { setConv(null); setOpenId(null); setChatOpen(false); setLeadOpen(false); loadList(); }} say={say} />}
     </div>
   );
@@ -291,7 +292,7 @@ function Composer({conv,drafts,say,changing}){
   </div>
 }
 
-function LeadPanel({ conv, fields: FIELDS, me, onClose, onDeleted, onSaved, say }) {
+function LeadPanel({ conv, fields: FIELDS, me, onClose, onDeleted, onSaved, say, go }) {
   const drawer=useRef(null);
   useEffect(()=>{
     const panel=drawer.current;
@@ -336,6 +337,7 @@ function LeadPanel({ conv, fields: FIELDS, me, onClose, onDeleted, onSaved, say 
         <strong>{conv.name}</strong>
         <span className="phone">{conv.phone || '—'}</span>
         <Tag tag={conv.tag}/>
+        <Customer360 id={conv.id} openChat={id=>go('inbox',id)}/>
       </div>
       {conv.alert && <div className="owner-alert"><b><Icon name="bell"/> Owner alert</b>{conv.alert}</div>}
       <dl className="facts">
@@ -355,6 +357,7 @@ function LeadPanel({ conv, fields: FIELDS, me, onClose, onDeleted, onSaved, say 
         {feedback&&<span role="status">{feedback}</span>}
       </div>
       {me?.user?.role === 'owner' && api.mode === 'real' && <details className="customer-data"><summary>Manage customer data</summary>
+        <p>Export and deletion use this chat and matching phone numbers. Customer 360° links do not change which records are included.</p>
         <button className="btn sm" onClick={() => api.exportCustomer(conv.id).catch(e => say(e.message))}>Export customer data</button>
         <button className="btn sm danger" onClick={async () => {
           if (!await confirmAction(`Delete ${conv.name}'s LeadSathi records across chats with the same phone number? This cannot be undone.`)) return;

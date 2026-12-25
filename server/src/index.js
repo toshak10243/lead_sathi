@@ -11,6 +11,7 @@ import auth, { browserWriteGuard } from './routes/auth.js';
 import api from './routes/api.js';
 import widget from './routes/widget.js';
 import { startFollowups } from './services/followups.js';
+import { startSalesAlerts } from './services/sales.js';
 import { startJobAlerts } from './services/job-alerts.js';
 import { startRetention } from './services/privacy.js';
 
@@ -95,6 +96,7 @@ const stopInbound = process.env.NODE_ENV === 'test' ? () => {} : startInboundWor
 const stopIntent = process.env.NODE_ENV === 'test' ? () => {} : startIntentWorker();
 const stopCrm = process.env.NODE_ENV === 'test' ? () => {} : startCrmWorker();
 const stopFollowups = process.env.NODE_ENV === 'test' ? () => {} : startFollowups();
+const stopSales = process.env.NODE_ENV === 'test' ? () => {} : startSalesAlerts();
 const stopJobAlerts = process.env.NODE_ENV === 'test' ? () => {} : startJobAlerts();
 const stopRetention = process.env.NODE_ENV === 'test' ? () => {} : startRetention();
 export const server = app.listen(config.port, () => {
@@ -103,7 +105,7 @@ export const server = app.listen(config.port, () => {
 });
 
 async function shutdown() {
-  stopInbound(); stopIntent(); stopCrm(); stopFollowups(); stopJobAlerts(); stopRetention();
+  stopInbound(); stopIntent(); stopCrm(); stopFollowups(); stopJobAlerts(); stopRetention(); stopSales();
   server.close();
   await pool.end();
   process.exit(0);

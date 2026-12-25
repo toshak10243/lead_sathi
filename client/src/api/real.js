@@ -62,6 +62,11 @@ async function logout() {
 
 export const realApi = {
   mode: 'real',
+  sales: (path,params)=>call('/api/sales/'+path+'?'+new URLSearchParams(params)),
+  salesAction: (id,body)=>call('/api/sales/leads/'+id,{method:'POST',body}),
+  spend: body=>call('/api/sales/spend',{method:'PUT',body}),
+  customer: (id, search='', cursor='') => call('/api/customers/'+id+'?'+new URLSearchParams({search,cursor})),
+  customerLink: (id,target,action) => call('/api/customers/'+id+'/links',{method:'POST',body:{target,action}}),
   isLoggedIn: () => false,
   async session() {
     try {

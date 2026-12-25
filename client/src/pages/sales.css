@@ -1,0 +1,43 @@
+.sales.page{display:flex;flex-direction:column;gap:14px;max-width:1240px}
+.sales.page>*{flex-shrink:0}
+.sales .pagehead{margin:0}
+.sx-tabs,.sx-line,.sx-score summary{display:flex;align-items:center;flex-wrap:wrap;gap:10px}
+.sx-tabs{border-bottom:1px solid var(--line);gap:6px}
+.sx-tabs button{background:none;border:0;border-bottom:3px solid transparent;color:var(--ink-2);padding:10px 14px;font-weight:600}
+.sx-tabs button[aria-pressed=true]{color:var(--sun-text);border-color:var(--sun)}
+.sx-line .input{width:min(100%,340px)}
+.sx-line input[type=month]{width:auto}
+.sx-note,.sales small,.sx-form p,.sx-form small{color:var(--ink-2);line-height:1.55;margin:0;font-size:13px}
+.sx-lead,.sx-form,.sx-form label,.sx-metrics .card{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;overflow-wrap:anywhere}
+.sx-lead,.sx-metrics .card{padding:18px}
+.sx-grow{flex:1;min-width:130px}
+.sx-grow small{display:block;margin-top:3px}
+.sx-lead .btn,.sx-table .btn{font-size:13px;min-height:32px;padding:6px 10px}
+.sx-score{color:var(--ink-2);font-size:13px}
+.sx-score b{color:var(--ink)}
+.sx-score summary{cursor:pointer}
+.sx-score summary:after{content:'+'}
+.sx-score[open] summary:after{content:'−'}
+.sx-score .sx-line{margin-top:10px}
+.sx-score meter{width:min(28%,160px)}
+.sx-alert,.sx-form [role=alert]{color:var(--chart-coral);font-size:13px}
+.sx-form label{gap:6px}
+.sx-calendar{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));padding:12px;gap:4px;text-align:center}
+.sx-calendar b{padding:6px 0;color:var(--ink-2);font-size:12px}
+.sx-calendar button{border-radius:8px;border:1px solid transparent;padding:10px 0;min-height:48px;color:var(--ink);background:var(--panel-2)}
+.sx-calendar button[aria-current=date]{border-color:var(--sun)}
+.sx-calendar button[aria-pressed=true],.sx-calendar button:hover{background:var(--sun-soft);color:var(--sun-text)}
+.sx-calendar span{background:var(--sun);color:var(--sun-ink);border-radius:20px;padding:2px 6px;font-size:11px;margin-left:6px}
+.sx-metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
+.sx-metrics strong{font-size:22px}
+.sx-table{overflow-x:auto}
+.sx-table table{width:100%;white-space:nowrap}
+.sx-table td,.sx-table th{text-align:right;padding:14px}
+.sx-table td:first-child,.sx-table th:first-child{text-align:left;white-space:normal;min-width:140px;overflow-wrap:anywhere}
+@media(max-width:600px){
+ .sx-tabs button{padding:8px;font-size:13px}
+ .sx-calendar{padding:6px}
+ .sx-calendar span{display:block;margin:2px auto 0;width:20px}
+ .sx-lead{padding:12px}
+ .sx-line{gap:7px}
+}

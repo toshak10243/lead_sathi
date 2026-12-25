@@ -246,9 +246,32 @@ const summarize = c => {
 };
 
 import {platformDemo} from './platformDemo.js';
+import {salesDemo} from './salesDemo.js';
+const profiles = new Map();
+const group = id => profiles.get(id) || id;
+const membersOf = id => convs.filter(c=>group(c.id)===group(id));
+const phoneKey = phone => String(phone||'').replace(/\D/g,'').replace(/^(91|0)(?=[6-9]\d{9}$)/,'');
 export const demoApi = {
   ...platformDemo,
+  ...salesDemo(()=>convs,()=>positiveItems),
   mode: 'demo',
+  async customer(id,search='') {
+    const linked=membersOf(id);
+    const phones=linked.map(c=>phoneKey(c.phone)).filter(Boolean);
+    const matches=convs.filter(c=>!linked.includes(c)&&membersOf(c.id).length===1&&
+      (search.length>=2 ? [c.name,c.phone].some(v=>v?.toLowerCase().includes(search.toLowerCase())) :
+        phones.includes(phoneKey(c.phone))));
+    const events=linked.flatMap(c=>[
+      {id:c.id,at:c.messages[0]?.at||c.lastAt,sender:'inquiry',body:'Inquiry received'},
+      ...c.messages,
+      ...callItems.filter(v=>v.conversation_id===c.id).map(v=>({id:v.id,at:v.started_at,
+        sender:'call',body:v.caller_name+' · '+v.via,status:v.status}))
+    ].map(e=>({...e,conversationId:c.id}))).sort((a,b)=>new Date(b.at)-new Date(a.at));
+    return {members:linked.map(summarize),matches:matches.map(summarize),manage:true,events};
+  },
+  async customerLink(id,target,action) {
+    profiles.set(target,action==='link'?group(id):'single-'+seq++);
+  },
   aiStatus: () => aiStatus,
   isLoggedIn: () => true,
   login: async () => ({ name: 'Vikram Singh' }),

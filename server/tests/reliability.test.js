@@ -298,7 +298,7 @@ test('sales pilot reliability',async t => {
     await assert.rejects(agent.deliver({status:'disconnected'},{channel_type:'whatsapp',external_id:'real-customer'},'hello'),/disconnected/);
     assert.deepEqual(await agent.deliver(null,{external_id:'test-example'},'hello'),{status:'local'});
   });
-  await t.test('team invitations, payroll permissions, and assigned-only sales access',async()=>{
+  await t.test('team invitations, payroll permissions, and assigned-only sales access',async t=>{
     const teamContact=await pool.query(`INSERT INTO contacts(business_id,channel_type,external_id,name,phone)
       VALUES ($1,'website',$2,'Assigned team lead','9876543211') RETURNING id`,
     [businessId,`sample-team-${randomUUID()}`]);
@@ -367,6 +367,100 @@ test('sales pilot reliability',async t => {
     assert.equal((await request(`/api/conversations/${teamConversation}`,{method:'PATCH',auth:salesToken,body:{assigned_to:salesInvite.data.id}})).status,403);
     assert.equal((await request(`/api/conversations/${teamConversation}`,{method:'PATCH',body:{assigned_to:salesInvite.data.id}})).status,200);
     assert.equal((await request('/api/conversations',{auth:salesToken})).data.items.some(conv=>conv.id===teamConversation),true);
+
+    await t.test('sales ranking, scoped actions, reminders, meetings and revenue',async()=>{
+      const {salesAlerts}=await import('../src/services/sales.js');
+      const month=new Date(Date.now()+19800000).toISOString().slice(0,7);
+      const day=new Date(Date.now()+19800000).toISOString().slice(0,10);
+      const id=teamConversation;
+      const run=(body,auth=salesToken)=>request('/api/sales/leads/'+id,{auth,method:'POST',body});
+      const list=async(view='ranked')=>(await request('/api/sales/leads?view='+view+'&search=Assigned',{auth:salesToken})).data.rows;
+      const first=(await list()).find(a=>a.id===id);
+      assert.equal(first.score,18);
+      assert.equal((await request('/api/sales/revenue?month='+month,{auth:salesToken})).status,403);
+      assert.equal((await run({action:'sale',amount:10,date:day})).status,403);
+      await pool.query(`UPDATE conversations SET tag='hot',lead_fields='{"budget":"50k","timeline":"soon"}',
+        ad_source='{"campaign":"Sales test"}' WHERE id=$1`,[id]);
+      await pool.query(`INSERT INTO messages(conversation_id,sender,body,created_at)
+        VALUES ($1,'customer','Please call',now()-interval '40 minutes'),($1,'ai','Hello',now())`,[id]);
+      assert.equal((await list('waiting'))[0].score,65);
+      assert.equal((await run({action:'sequence',plan:'fast'})).status,204);
+      assert.equal((await list('sequences'))[0].steps.length,3);
+      await pool.query("UPDATE conversations SET reminder_steps[1]=now()-interval '1 minute' WHERE id=$1",[id]);
+      const start=new Date(Date.now()+600000).toISOString();
+      const book={action:'book',title:'Site visit',start,minutes:30};
+      assert.equal((await run(book)).status,204);
+      assert.equal((await run(book)).status,409);
+      assert.equal((await list())[0].score,80);
+      const calendar='/api/sales/calendar?month='+new Date(Date.parse(start)+19800000).toISOString().slice(0,7);
+      const meeting=(await request(calendar,{auth:salesToken})).data[0].id;
+      await Promise.all([salesAlerts(),salesAlerts()]);
+      await salesAlerts();
+      const notices=await pool.query(`SELECT kind FROM notifications WHERE conversation_id=$1
+        AND kind IN ('lead_escalated','meeting_due','sales_reminder') ORDER BY kind`,[id]);
+      assert.deepEqual(notices.rows.map(n=>n.kind),['lead_escalated','meeting_due','sales_reminder']);
+      const scoped=(await request('/api/sales/alerts',{auth:salesToken})).data;
+      assert.equal(scoped.filter(n=>n.conversation_id===id).length,3);
+      assert.equal((await request('/api/sales/alerts',{auth:managerToken})).data.some(n=>n.conversation_id===id),false);
+      assert.ok((await list('sequences'))[0].due);
+      assert.equal((await run({action:'attended'})).status,204);
+      assert.equal((await list('waiting')).length,0);
+      assert.equal((await run({action:'meeting',meeting,status:'cancelled'})).status,204);
+      await agent.saveMessage(id,'customer','Thanks');
+      assert.equal((await list('sequences')).length,0);
+      assert.equal((await run({action:'sale',amount:1234.56,date:day},token)).status,204);
+      assert.equal((await run({action:'sequence',plan:'fast'})).status,409);
+      assert.equal((await request('/api/sales/spend',{method:'PUT',body:{month,amount:100,campaign:'Sales test'}})).status,204);
+      const report=(await request('/api/sales/revenue?month='+month)).data.find(r=>r.campaign==='Sales test');
+      assert.deepEqual([report.sales,report.converted,+report.spend,+report.revenue],[1,1,100,1234.56]);
+      assert.equal((await run({action:'void'},token)).status,204);
+      await pool.query("UPDATE conversations SET attended_at=NULL WHERE id=$1",[id]);
+      await agent.saveMessage(id,'owner','Failed reply',null,{status:'failed'});
+      assert.equal((await list('waiting')).length,1);
+      await agent.saveMessage(id,'owner','Handled');
+      assert.equal((await list('waiting')).length,0);
+      await pool.query("UPDATE conversations SET tag='new',lead_fields='{}',ad_source=NULL WHERE id=$1",[id]);
+    });
+
+    await t.test('Customer 360 links across channels with scoped history and reversible membership',async()=>{
+      const url='/api/customers/'+teamConversation;
+      const other=(await pool.query(`WITH contact AS (
+        INSERT INTO contacts(business_id,channel_type,external_id,name,phone)
+        VALUES ($1,'whatsapp','profile-check','Profile Example','+91 98765 43211') RETURNING id)
+        INSERT INTO conversations(business_id,contact_id,channel_type)
+        SELECT $1,id,'whatsapp' FROM contact RETURNING id,contact_id`,[businessId])).rows[0];
+      const target=other.id;
+      await pool.query(`INSERT INTO messages(conversation_id,sender,body)
+        SELECT $1,'customer','Private message '||n FROM generate_series(1,42) n`,[target]);
+      await pool.query(`INSERT INTO call_logs(business_id,conversation_id,caller_name,phone,via)
+        VALUES ($1,$2,'Pilot','9876543211','phone')`,[businessId,target]);
+      const before=await request(url);
+      assert.equal(before.status,200);
+      assert.equal(before.data.members.length,1);
+      assert.ok(before.data.matches.some(m=>m.id===target));
+      assert.ok((await request(url+'?search=Profile')).data.matches.some(m=>m.id===target));
+      const change=(action,auth)=>request(url+'/links',{method:'POST',auth,body:{target,action}});
+      assert.equal((await change('link',salesToken)).status,403);
+      assert.equal((await change('link',managerToken)).status,204);
+      assert.equal((await change('link',token)).status,409);
+      const full=(await request(url)).data;
+      assert.equal(full.members.length,2);
+      assert.equal(full.events.length,40);
+      const more=(await request(url+'?cursor='+full.next)).data;
+      const events=[...full.events,...more.events].filter(e=>e.conversationId===target);
+      assert.equal(new Set(events.map(e=>e.id)).size,44);
+      assert.ok(events.some(e=>e.sender==='call'));
+      const limited=(await request(url,{auth:salesToken})).data;
+      assert.equal(limited.members.length,1);
+      assert.deepEqual(limited.matches,[]);
+      assert.ok(limited.events.every(e=>e.conversationId===teamConversation));
+      assert.equal((await request('/api/customers/'+target,{auth:salesToken})).status,404);
+      assert.equal((await change('unlink',token)).status,204);
+      assert.equal((await request(url)).data.members.length,1);
+      assert.equal((await request(url+'?cursor='+full.next)).status,400);
+      assert.equal((await request('/api/customers/'+target)).data.events.length,40);
+      await pool.query('DELETE FROM contacts WHERE id=$1',[other.contact_id]);
+    });
 
     const secondSales=(await pool.query(`INSERT INTO users
       (business_id,name,email,password_hash,role,account_status,invite_accepted,email_verified_at)

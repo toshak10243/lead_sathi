@@ -63,6 +63,7 @@ function Intent({row}){
   return signal?<div><b>{signal.theme_name} · {signal.total_score} pts</b><p>{signal.reason}</p></div>:null;
 }
 
+import Customer360 from './Customer360.jsx';
 export function LeadDetails({row,canManage,fields,assign,save,go,close,say}){
   const [detail,show]=useState(null);
   const [attempt,retry]=useState(0);
@@ -126,6 +127,7 @@ export function LeadDetails({row,canManage,fields,assign,save,go,close,say}){
       <div className="tools"><Source id={row.channel}/><span>{row.assignedName||'Unassigned'}</span></div>
       <div className="tools ld-quick">
         <CallButton conversationId={row.id} phone={row.phone} name={row.name} say={say}/>
+        <Customer360 id={row.id} openChat={id=>leave(()=>go('inbox',id))}/>
         <button className="btn sun" onClick={()=>leave(()=>go('inbox',row.id))}><Icon name="inbox"/>Open Inbox</button>
         <button className="btn" onClick={()=>follow.current.focus()}><Icon name="calendar"/>Follow-up</button>
       </div>
